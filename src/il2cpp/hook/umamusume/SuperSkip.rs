@@ -18,7 +18,7 @@ use crate::{
         },
         ext::{Il2CppObjectExt, Il2CppStringExt},
         hook::UnityEngine_CoreModule::{GameObject, Object},
-        symbols::{find_nested_class, get_field_from_name, get_field_object_value, get_field_value, get_method, get_method_addr, get_method_cached, get_method_overload_addr, get_static_field_value, invoke_object_method, unbox, Array, GCHandle, IEnumerator, MoveNextFn},
+        symbols::{find_nested_class, get_class, get_field_from_name, get_field_object_value, get_field_value, get_method, get_method_addr, get_method_cached, get_method_overload_addr, get_static_field_value, invoke_object_method, unbox, Array, GCHandle, IEnumerator, MoveNextFn},
         types::*
     }
 };
@@ -775,7 +775,7 @@ extern "C" fn RaceResult_ButtonUpdate(this: *mut Il2CppObject) {
 
 // ---- Race results after "View Results" (career paddock) ----
 // The race isn't shown: the result pose and the result list play on the paddock screen, in the
-// career scene. Presses go through ButtonCommon::Update like the race-scene ones (only active
+// career scene. Also the Grandmasters (Venus) scenario-race paddock, when it shares the base class. Presses go through ButtonCommon::Update like the race-scene ones (only active
 // buttons update), one per 300 ms scan.
 // skip_race_result_cutin: taps the result pose once the game allows it, win or lose.
 // skip_race_result_won: presses the result list's buttons, won races only.
@@ -799,6 +799,8 @@ static PD_SCAN: AtomicU8 = AtomicU8::new(PD_NONE); // what ButtonCommon::Update 
 static PD_TAPPED: AtomicBool = AtomicBool::new(false); // pd_press -> tick: the pose was tapped
 static PD_NEXTED: AtomicBool = AtomicBool::new(false); // pd_press -> tick: a Next button was pressed
 static mut PD_VIEW_CLASS: *mut Il2CppClass = null_mut(); // SingleModePaddockViewController (sealed)
+// SingleModeScenarioVenusScenarioRacePaddockViewController; null when missing or not a PaddockViewControllerBase
+static mut PD_VENUS_VIEW_CLASS: *mut Il2CppClass = null_mut();
 static mut PD_RACE_INFO_FIELD: *mut FieldInfo = null_mut(); // RaceResultList._raceInfo (the simulated race)
 static mut PD_RESULT_LIST_FIELD: *mut FieldInfo = null_mut(); // PaddockViewControllerBase._resultList
 static mut PD_PLAYING_FIELD: *mut FieldInfo = null_mut(); // _isPlayingCutin
@@ -857,7 +859,8 @@ fn pd_won(list: *mut Il2CppObject) -> Option<bool> {
 
 fn pd_view() -> *mut Il2CppObject {
     let vc = SceneManager::current_view_controller();
-    if !vc.is_null() && unsafe { (*vc).klass() == PD_VIEW_CLASS } { vc } else { null_mut() }
+    // a live object's class is never null, so an unresolved Venus class never matches
+    if !vc.is_null() && unsafe { (*vc).klass() == PD_VIEW_CLASS || (*vc).klass() == PD_VENUS_VIEW_CLASS } { vc } else { null_mut() }
 }
 
 fn tick_paddock() {
@@ -1166,8 +1169,14 @@ fn init_paddock(umamusume: *const Il2CppImage) {
         error!("superskip: paddock members missing, View Results skips unavailable");
         return;
     }
+    // every member above is read through PaddockViewControllerBase, so another paddock is safe to
+    // handle only when it derives from it
+    let venus = get_class(umamusume, c"Gallop", c"SingleModeScenarioVenusScenarioRacePaddockViewController")
+        .ok().filter(|&c| il2cpp_class_is_subclass_of(c, PaddockViewControllerBase, false));
+    info!("superskip: Grandmasters race paddock {}", if venus.is_some() { "handled" } else { "not found or not a PaddockViewControllerBase, left alone" });
     unsafe {
         PD_VIEW_CLASS = SingleModePaddockViewController;
+        PD_VENUS_VIEW_CLASS = venus.unwrap_or(null_mut());
         PD_RACE_INFO_FIELD = race_info;
         PD_RESULT_LIST_FIELD = result_list;
         PD_PLAYING_FIELD = playing;
