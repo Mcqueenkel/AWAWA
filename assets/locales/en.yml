@@ -358,6 +358,7 @@ config_editor:
   caption_outline_size: "Captions Outline Size"
   disable_tap_effect: "Disable Tap Effect"
   discord_rpc: "Discord RPC"
+  private_server: "Private server support (restart the game)"
   enable_smtc: "Enable Windows Media Controls"
   menu_open_key: "Open menu hotkey"
   msaa: "MSAA"

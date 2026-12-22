@@ -3,7 +3,7 @@ use std::os::raw::{c_ulong, c_void};
 use widestring::U16CString;
 use windows::{core::PCWSTR, Win32::{Foundation::{HMODULE, TRUE}, System::LibraryLoader::LoadLibraryW}};
 
-use crate::{core::{plugin_api::Plugin, Hachimi}, windows::utils};
+use crate::{core::{plugin_api::{Plugin, PluginInit}, Hachimi}, windows::utils};
 
 use super::{hook, wnd_hook};
 
@@ -50,6 +50,18 @@ pub fn load_libraries() -> Vec<Plugin> {
         }
 
         warn!("Failed to load library: {}", name);
+    }
+
+    if Hachimi::instance().config.load().windows.private_server {
+        // The same code as a separate DLL would hook everything twice.
+        if plugins.iter().any(|p| p.name.to_ascii_lowercase().contains("hachimi_redirect")) {
+            warn!("hachimi_redirect.dll is loaded; built-in private server connection skipped");
+        } else {
+            plugins.push(Plugin {
+                name: "private server (built in)".to_owned(),
+                init_fn: PluginInit::V3(unsafe { std::mem::transmute(super::private_server::hachimi_init_v3 as *const ()) }),
+            });
+        }
     }
 
     plugins

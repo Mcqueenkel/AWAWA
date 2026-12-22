@@ -5915,6 +5915,11 @@ impl ConfigEditor {
                     ui.checkbox(&mut config.windows.discord_rpc, "");
                     ui.end_row();
                 }
+                if should_show_option(search, &t!("config_editor.private_server")) {
+                    ui.label(t!("config_editor.private_server"));
+                    ui.checkbox(&mut config.windows.private_server, "");
+                    ui.end_row();
+                }
             }
 
             if should_show_option(search, &t!("config_editor.menu_open_key")) {

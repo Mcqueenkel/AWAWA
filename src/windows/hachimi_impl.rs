@@ -59,6 +59,9 @@ pub struct Config {
     pub vsync_count: i32,
     #[serde(default)]
     pub load_libraries: Vec<String>,
+    /// Loads the built-in private server connection (src/windows/private_server); read at startup.
+    #[serde(default)]
+    pub private_server: bool,
     #[serde(default = "Config::default_menu_open_key")]
     pub menu_open_key: u16,
     #[serde(default = "Config::default_hide_ingame_ui_hotkey_bind")]
