@@ -863,6 +863,8 @@ pub struct Config {
     #[serde(default)]
     pub force_allow_dynamic_camera: bool,
     #[serde(default)]
+    pub free_camera: super::free_camera::FreeCameraConfig,
+    #[serde(default)]
     pub live_theater_allow_same_chara: bool,
     #[serde(default = "Config::default_live_vocals_swap")]
     pub live_vocals_swap: [i32; 6],
@@ -978,6 +980,8 @@ pub struct Config {
     pub ui_animation_scale_flash: bool, // A2U flash animations follow ui_animation_scale too (Plugins/AnimateToUnity/AnRootManager.rs)
     #[serde(default)]
     pub trainer_live_landscape: bool,
+    #[serde(default = "Config::default_true")]
+    pub live_slider: bool,
     #[serde(default)]
     pub live_slider_always_show: bool,
     #[serde(default)]
@@ -1543,5 +1547,26 @@ impl Default for SkillFormatting {
             name_short_lines: 1,
             name_short_mult: 1.0,
             name_sp_mult: 1.0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    // The platform config is flattened, so config.json has always held free_camera as a top-level key:
+    // a file written while the field lived in the Windows config loads into config.free_camera as is.
+    #[test]
+    fn free_camera_from_older_config_file_loads() {
+        let config: Config = serde_json::from_str(
+            r#"{"free_camera":{"enabled":true,"race_extras":true},"race_name_markers":true}"#
+        ).unwrap();
+        assert!(config.free_camera.enabled && config.free_camera.race_extras);
+        #[cfg(target_os = "windows")]
+        assert!(config.windows.race_name_markers);
+
+        let saved = serde_json::to_value(&config).unwrap();
+        assert!(saved.get("windows").is_none());
+        assert_eq!(saved["free_camera"]["race_extras"], true);
     }
 }

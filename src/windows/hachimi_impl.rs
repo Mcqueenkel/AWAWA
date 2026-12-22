@@ -113,8 +113,6 @@ pub struct Config {
     #[serde(default)]
     pub ingame_webview: bool,
     #[serde(default)]
-    pub free_camera: super::free_camera::FreeCameraConfig,
-    #[serde(default)]
     pub race_name_markers: bool,
     #[serde(default)]
     pub target_fps_unfocused: Option<i32>,

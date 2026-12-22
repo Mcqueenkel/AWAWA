@@ -1,10 +1,6 @@
 use crate::{
-    core::{game::Region, Hachimi},
-    il2cpp::{
-        symbols::get_method_addr,
-        types::*,
-    },
-    windows::free_camera
+    core::{free_camera, game::Region, Hachimi},
+    il2cpp::{symbols::get_method_addr, types::*}
 };
 use std::sync::atomic::{AtomicU8, Ordering};
 

@@ -40,25 +40,17 @@ static mut GETCURRENTSCENEID_ADDR: usize = 0;
 impl_addr_wrapper_fn!(GetCurrentSceneId, GETCURRENTSCENEID_ADDR, i32, this: *mut Il2CppObject);
 
 static SCENE_ID_CACHE: atomic::AtomicI32 = atomic::AtomicI32::new(0);
-// SceneManager.AlterUpdate is absent on some builds (e.g. Global 2026-10), so nothing would ever
-// fill the cache; until the hook has run, GameSystem_Update refreshes it instead (main thread, per frame).
-static ALTER_UPDATE_HOOKED: AtomicBool = AtomicBool::new(false);
+
+pub fn refresh_scene_id_cache(this: *mut Il2CppObject) {
+    if !this.is_null() && unsafe { GETCURRENTSCENEID_ADDR } != 0 {
+        SCENE_ID_CACHE.store(GetCurrentSceneId(this), atomic::Ordering::Release);
+    }
+}
 
 type AlterUpdateFn = extern "C" fn(this: *mut Il2CppObject);
 extern "C" fn AlterUpdate(this: *mut Il2CppObject) {
     get_orig_fn!(AlterUpdate, AlterUpdateFn)(this);
-    ALTER_UPDATE_HOOKED.store(true, atomic::Ordering::Relaxed);
-    SCENE_ID_CACHE.store(GetCurrentSceneId(this), atomic::Ordering::Release);
-}
-
-pub fn refresh_scene_id_fallback() {
-    if ALTER_UPDATE_HOOKED.load(atomic::Ordering::Relaxed) || unsafe { GETCURRENTSCENEID_ADDR } == 0 {
-        return;
-    }
-    let instance = instance();
-    if !instance.is_null() {
-        SCENE_ID_CACHE.store(GetCurrentSceneId(instance), atomic::Ordering::Release);
-    }
+    refresh_scene_id_cache(this);
 }
 
 pub fn current_scene_id() -> SceneId {
@@ -190,7 +182,4 @@ pub fn init(umamusume: *const Il2CppImage) {
 
     let AlterUpdate_addr = get_method_addr(SceneManager, c"AlterUpdate", 0);
     new_hook!(AlterUpdate_addr, AlterUpdate);
-    if AlterUpdate_addr == 0 {
-        info!("SceneManager.AlterUpdate missing; scene id refreshed from GameSystem.Update");
-    }
 }

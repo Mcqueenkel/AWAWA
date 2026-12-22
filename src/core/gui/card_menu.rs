@@ -447,12 +447,7 @@ fn auto_skip_card(st: &mut State, ui: &mut egui::Ui) {
 // Lazily creates the settings draft and re-syncs it when the global config changes, as ConfigEditor::run does.
 fn sync_editor(st: &mut State) {
     let editor = st.editor.get_or_insert_with(ConfigEditor::new);
-    let global = Hachimi::instance().config.load();
-    let ptr = Arc::as_ptr(&global) as usize;
-    if ptr != editor.last_ptr_config {
-        editor.config = (**global).clone();
-        editor.last_ptr_config = ptr;
-    }
+    editor.sync_with_global();
     editor.poll_hachifonts();
     editor.search_term.clone_from(&st.search);
 }
@@ -506,16 +501,35 @@ fn save_silent(st: &mut State, f: impl Fn(&mut hachimi::Config)) {
     }
     hachimi.config.store(Arc::new(config));
 
-    // apply the same change to an open settings draft and mark it in sync, so its unsaved edits survive
+    // apply the same change to an open settings draft and sync it with the new global, so its unsaved edits
+    // survive and a change saved elsewhere since its last sync is merged instead of reverted by a later Save
     if let Some(editor) = st.editor.as_mut() {
         f(&mut editor.config);
-        editor.last_ptr_config = Arc::as_ptr(&hachimi.config.load()) as usize;
+        editor.sync_with_global();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What save_silent does to an open draft: a change saved elsewhere since the draft's last sync is merged in
+    // and the draft's unsaved edits survive.
+    #[test]
+    fn silent_save_merges_missed_external_change() {
+        let base = hachimi::Config::default();
+        let mut draft = base.clone();
+        draft.debug_mode = !base.debug_mode; // unsaved edit
+        let mut global = base.clone();
+        global.translator_mode = !base.translator_mode; // saved elsewhere, never synced
+        let f = |c: &mut hachimi::Config| c.ui_animation_scale_flash = !base.ui_animation_scale_flash;
+        f(&mut global);
+        f(&mut draft);
+        merge_config_diff(&mut draft, &base, &global);
+        assert_eq!(draft.debug_mode, !base.debug_mode);
+        assert_eq!(draft.translator_mode, global.translator_mode);
+        assert_eq!(draft.ui_animation_scale_flash, global.ui_animation_scale_flash);
+    }
 
     // Loads the real font definitions through epaint itself (FontsImpl::new parses every font with
     // ab_glyph::FontRef::try_from_slice_and_index and panics on a bad file), then checks that each embedded

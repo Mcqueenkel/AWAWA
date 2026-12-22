@@ -1,6 +1,5 @@
 use crate::{
-    core::{game::Region, Hachimi},
-    windows::free_camera::{self, CameraScene},
+    core::{free_camera::{self, CameraScene}, game::Region, Hachimi},
     il2cpp::{
         symbols::get_method_addr,
         types::*,

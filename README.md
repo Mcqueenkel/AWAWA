@@ -22,4 +22,4 @@ Close the game and delete `cri_mana_vpx.dll` from the game folder. To also remov
 
 ## License
 
-[GNU GPLv3](LICENSE). AWAWA is modified from Hachimi Edge v0.33.1 since 2026-10-27. This repository is its source.
+[GNU GPLv3](LICENSE). AWAWA is modified from Hachimi Edge since 2026-10-27 (started from v0.33.1, now includes upstream changes up to v0.34.3). This repository is its source.

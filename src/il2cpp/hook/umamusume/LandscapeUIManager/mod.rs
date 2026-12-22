@@ -1,6 +1,6 @@
 use crate::{
-    core::{game::Region, Hachimi},
-    il2cpp::{symbols::get_method_addr, types::*}
+    core::{Hachimi, game::Region},
+    il2cpp::{symbols::get_method_addr, types::*},
 };
 
 pub mod ScreenInfo;
@@ -10,9 +10,13 @@ def_method_wrapper_fn!(get_WindowScaleRate, GET_WINDOWSCALE_RATE_ADDR, f32,);
 
 // (split, offset_x, offset_y, size_w, size_h) in game view px, or None (also when a getter is missing)
 pub fn game_screen_info() -> Option<(f32, f32, f32, f32)> {
+    if !matches!(Hachimi::instance().game.region, Region::Japan | Region::Taiwan) {
+        return None;
+    }
     if unsafe { GET_GAMESCREENINFO_ADDR } == 0 || !ScreenInfo::available() {
         return None;
     }
+
     let info = get_GameScreenInfo();
     if info.is_null() {
         return None;
@@ -29,7 +33,7 @@ pub fn window_scale_rate() -> Option<f32> {
 
 pub fn init(umamusume: *const Il2CppImage) {
     // ponytail: GL's LandscapeUIManager is a stub (no ScreenInfo/getters); callers fall back to constants
-    if Hachimi::instance().game.region == Region::Global {
+    if !matches!(Hachimi::instance().game.region, Region::Japan | Region::Taiwan) {
         return;
     }
 
