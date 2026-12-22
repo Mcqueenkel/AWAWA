@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::il2cpp::{symbols::get_field_from_name, types::*};
+use crate::{
+    core::{game::Region, Hachimi},
+    il2cpp::{symbols::get_field_from_name, types::*}
+};
 
 #[derive(Default, Copy, Clone, Serialize, Deserialize, Eq, PartialEq, Debug)]
 #[repr(i32)]
@@ -31,6 +34,9 @@ pub fn init(umamusume: *const Il2CppImage) {
 
     unsafe {
         CLASS = StoryTimelineBg3DClipData;
-        SHADOWTYPE_FIELD = get_field_from_name(StoryTimelineBg3DClipData, c"ShadowType");
+        // GL dropped ShadowType (only BgPath/EnvPath/FloorMaterialId); the rewrite is JP-only anyway
+        if Hachimi::instance().game.region != Region::Global {
+            SHADOWTYPE_FIELD = get_field_from_name(StoryTimelineBg3DClipData, c"ShadowType");
+        }
     }
 }

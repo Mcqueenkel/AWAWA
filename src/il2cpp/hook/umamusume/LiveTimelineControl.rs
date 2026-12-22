@@ -408,6 +408,33 @@ live_secondary_camera_void_frame_time!(AlterUpdate_MonitorCameraPosition, LiveVo
 live_skip_void_frame!(AlterUpdate_PostEffect_BloomDiffusion, LiveVoidFrameFn);
 live_skip_void_frame!(AlterUpdate_TiltShift, LiveVoidFrameFn);
 live_main_camera_void_frame!(AlterUpdate_CameraLayer, LiveVoidFrameFn);
+
+// GL: AlterUpdate_CameraLayer(sheet, currentFrame, offsetMaxPosition, offsetMinPosition)
+type AlterUpdate_CameraLayer4Fn = extern "C" fn(
+    this: *mut Il2CppObject,
+    sheet: *mut Il2CppObject,
+    current_frame: i32,
+    offset_max_position: *mut Vector3_t,
+    offset_min_position: *mut Vector3_t,
+);
+extern "C" fn AlterUpdate_CameraLayer4(
+    this: *mut Il2CppObject,
+    sheet: *mut Il2CppObject,
+    current_frame: i32,
+    offset_max_position: *mut Vector3_t,
+    offset_min_position: *mut Vector3_t,
+) {
+    if should_override_live_camera() {
+        return;
+    }
+    get_orig_fn!(AlterUpdate_CameraLayer4, AlterUpdate_CameraLayer4Fn)(
+        this,
+        sheet,
+        current_frame,
+        offset_max_position,
+        offset_min_position,
+    );
+}
 live_main_camera_void_frame!(AlterUpdate_CameraSwitcher, LiveVoidFrameFn);
 live_main_camera_void_frame!(AlterUpdate_CameraMotion, LiveVoidFrameFn);
 live_main_camera_void_frame!(AlterUpdate_HandShakeCamera, LiveVoidFrameFn);
@@ -536,8 +563,14 @@ pub fn init(umamusume: *const Il2CppImage) {
     let AlterUpdate_TiltShift_addr = get_method_addr(LiveTimelineControl, c"AlterUpdate_TiltShift", 2);
     new_hook!(AlterUpdate_TiltShift_addr, AlterUpdate_TiltShift);
 
-    let AlterUpdate_CameraLayer_addr = get_method_addr(LiveTimelineControl, c"AlterUpdate_CameraLayer", 2);
-    new_hook!(AlterUpdate_CameraLayer_addr, AlterUpdate_CameraLayer);
+    let AlterUpdate_CameraLayer4_addr = get_method_addr(LiveTimelineControl, c"AlterUpdate_CameraLayer", 4);
+    if AlterUpdate_CameraLayer4_addr != 0 {
+        new_hook!(AlterUpdate_CameraLayer4_addr, AlterUpdate_CameraLayer4);
+    } else {
+        // older (JP) builds: (sheet, currentFrame)
+        let AlterUpdate_CameraLayer_addr = get_method_addr(LiveTimelineControl, c"AlterUpdate_CameraLayer", 2);
+        new_hook!(AlterUpdate_CameraLayer_addr, AlterUpdate_CameraLayer);
+    }
 
     let AlterUpdate_CameraFov_addr = get_method_addr(LiveTimelineControl, c"AlterUpdate_CameraFov", 2);
     new_hook!(AlterUpdate_CameraFov_addr, AlterUpdate_CameraFov);

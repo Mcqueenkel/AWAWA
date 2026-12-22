@@ -1,6 +1,6 @@
 use std::ptr::null_mut;
 
-use crate::{core::Hachimi, il2cpp::{symbols::{get_method_addr, SingletonLike}, ext::StringExt, types::*}};
+use crate::{core::Hachimi, il2cpp::{symbols::{get_method, get_method_addr, SingletonLike}, ext::StringExt, types::*}};
 
 use super::{DialogCommon, TextId, WebViewDefine};
 
@@ -61,6 +61,16 @@ extern "C" fn GetGachaUrl(gacha_id: i32, stepup_id: i32) -> *mut Il2CppString {
     url
 }
 
+// GL: static GetGachaUrl(gachaId), no stepup_id
+#[cfg(target_os = "windows")]
+type GetGachaUrl1Fn = extern "C" fn(gacha_id: i32) -> *mut Il2CppString;
+#[cfg(target_os = "windows")]
+extern "C" fn GetGachaUrl1(gacha_id: i32) -> *mut Il2CppString {
+    let url = get_orig_fn!(GetGachaUrl1, GetGachaUrl1Fn)(gacha_id);
+    crate::windows::webview::add_gacha_url(url, gacha_id);
+    url
+}
+
 pub fn init(umamusume: *const Il2CppImage) {
     get_class_or_return!(umamusume, Gallop, WebViewManager);
 
@@ -69,8 +79,15 @@ pub fn init(umamusume: *const Il2CppImage) {
 
     #[cfg(target_os = "windows")]
     {
-        let GetGachaUrl_addr = get_method_addr(WebViewManager, c"GetGachaUrl", 2);
-        new_hook!(GetGachaUrl_addr, GetGachaUrl);
+        // JP: (gachaId, stepupId); GL: (gachaId)
+        if let Ok(m) = get_method(WebViewManager, c"GetGachaUrl", 2) {
+            let GetGachaUrl_addr = unsafe { (*m).methodPointer };
+            new_hook!(GetGachaUrl_addr, GetGachaUrl);
+        }
+        else {
+            let GetGachaUrl1_addr = get_method_addr(WebViewManager, c"GetGachaUrl", 1);
+            new_hook!(GetGachaUrl1_addr, GetGachaUrl1);
+        }
     }
 
     unsafe {

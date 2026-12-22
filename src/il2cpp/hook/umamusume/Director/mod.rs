@@ -507,6 +507,21 @@ type AlterUpdateFn = extern "C" fn(this: *mut Il2CppObject, delta_time: f32, is_
 extern "C" fn AlterUpdate(this: *mut Il2CppObject, delta_time: f32, is_update_delta_time: bool) {
     free_camera::begin_live_director_update();
     get_orig_fn!(AlterUpdate, AlterUpdateFn)(this, delta_time, is_update_delta_time);
+    after_alter_update(this);
+}
+
+// GL: Gallop.Live.Director.AlterUpdate() takes no params
+#[cfg(target_os = "windows")]
+type AlterUpdateGlFn = extern "C" fn(this: *mut Il2CppObject);
+#[cfg(target_os = "windows")]
+extern "C" fn AlterUpdateGl(this: *mut Il2CppObject) {
+    free_camera::begin_live_director_update();
+    get_orig_fn!(AlterUpdateGl, AlterUpdateGlFn)(this);
+    after_alter_update(this);
+}
+
+#[cfg(target_os = "windows")]
+fn after_alter_update(this: *mut Il2CppObject) {
     if !Hachimi::instance().config.load().windows.free_camera.enabled && is_trainer_live_director(this) {
         if Hachimi::instance().config.load().trainer_live_landscape {
             let camera = get_MainCameraObject(this);
@@ -566,10 +581,13 @@ pub fn init(umamusume: *const Il2CppImage) {
 
         _LIVECURRENTTIME_FIELD = get_field_from_name(Director, c"_liveCurrentTime");
         _STATE_FIELD = get_field_from_name(Director, c"_state");
-        _TRAINERCAMERAFOVRATE_FIELD = get_field_from_name(Director, c"_trainerCameraFovRate");
-        _TRAINERCAMERAFOVRATESTART_FIELD = get_field_from_name(Director, c"_trainerCameraFovRateStart");
-        _TRAINERCAMERATARGETCAMERA_FIELD = get_field_from_name(Director, c"_trainerCameraTargetCamera");
-        _TRAINERCAMERATARGETCAMERATRANSFORM_FIELD = get_field_from_name(Director, c"_trainerCameraTargetCameraTransform");
+        // GL Director has no trainer camera fields (nor ApplyTrainerCameraFov)
+        if Hachimi::instance().game.region != Region::Global {
+            _TRAINERCAMERAFOVRATE_FIELD = get_field_from_name(Director, c"_trainerCameraFovRate");
+            _TRAINERCAMERAFOVRATESTART_FIELD = get_field_from_name(Director, c"_trainerCameraFovRateStart");
+            _TRAINERCAMERATARGETCAMERA_FIELD = get_field_from_name(Director, c"_trainerCameraTargetCamera");
+            _TRAINERCAMERATARGETCAMERATRANSFORM_FIELD = get_field_from_name(Director, c"_trainerCameraTargetCameraTransform");
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -604,7 +622,12 @@ pub fn init(umamusume: *const Il2CppImage) {
         let setup_orientation_addr = get_method_addr(Director, c"SetupOrientation", 1);
         new_hook!(setup_orientation_addr, SetupOrientation);
 
-        let AlterUpdate_addr = get_method_addr(Director, c"AlterUpdate", 2);
-        new_hook!(AlterUpdate_addr, AlterUpdate);
+        if Hachimi::instance().game.region == Region::Global {
+            let AlterUpdate_addr = get_method_addr(Director, c"AlterUpdate", 0);
+            new_hook!(AlterUpdate_addr, AlterUpdateGl);
+        } else {
+            let AlterUpdate_addr = get_method_addr(Director, c"AlterUpdate", 2);
+            new_hook!(AlterUpdate_addr, AlterUpdate);
+        }
     }
 }

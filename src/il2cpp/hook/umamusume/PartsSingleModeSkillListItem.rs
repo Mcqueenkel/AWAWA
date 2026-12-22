@@ -220,7 +220,9 @@ pub fn init(umamusume: *const Il2CppImage) {
         _BGBUTTON_FIELD = get_field_from_name(PartsSingleModeSkillListItem, c"_bgButton");
         NEED_SKILL_POINT_ROOT_FIELD = get_field_from_name(PartsSingleModeSkillListItem, c"_needSkillPointRoot");
         INFO_FIELD = get_field_from_name(PartsSingleModeSkillListItem, c"_info");
-        set_skill_name_text_addr = get_method_addr(PartsSingleModeSkillListItem, c"SetSkillNameText", 0);
+        // GL renamed it to SetupNameText()
+        let set_skill_name_text_name = if Hachimi::instance().game.region == Region::Global { c"SetupNameText" } else { c"SetSkillNameText" };
+        set_skill_name_text_addr = get_method_addr(PartsSingleModeSkillListItem, set_skill_name_text_name, 0);
 
         // PartsSingleModeSkillListItem.Info
         get_IsDrawDesc_addr = get_method_addr(Info, c"get_IsDrawDesc", 0);

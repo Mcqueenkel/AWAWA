@@ -1,4 +1,7 @@
-use crate::il2cpp::{symbols::get_method_addr, types::*};
+use crate::{
+    core::{game::Region, Hachimi},
+    il2cpp::{symbols::get_method_addr, types::*}
+};
 
 pub mod ScreenInfo;
 
@@ -25,6 +28,11 @@ pub fn window_scale_rate() -> Option<f32> {
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
+    // ponytail: GL's LandscapeUIManager is a stub (no ScreenInfo/getters); callers fall back to constants
+    if Hachimi::instance().game.region == Region::Global {
+        return;
+    }
+
     get_class_or_return!(umamusume, Gallop, LandscapeUIManager);
 
     ScreenInfo::init(LandscapeUIManager);

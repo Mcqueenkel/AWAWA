@@ -114,6 +114,7 @@ fn record(tc: *mut Il2CppObject, id: i32) -> Value {
         "created": text(tc, c"create_time"),
         "rank": int(tc, c"rank"),
         "rank_score": int(tc, c"rank_score"),
+        "scenario_id": int(tc, c"scenario_id"),
         "stats": ints(tc, &STATS),
         "aptitudes": ints(tc, &APTITUDES),
         "skills": levels(tc, c"skill_array", c"skill_id"),

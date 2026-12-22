@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use crate::{
     core::{Hachimi, hachimi::CustomRubyBlock},
     il2cpp::{
-        api::{il2cpp_array_new, il2cpp_class_get_method_from_name, il2cpp_field_get_type, il2cpp_class_from_type, il2cpp_object_new, il2cpp_runtime_invoke, il2cpp_string_new_utf16},
+        api::{il2cpp_array_new, il2cpp_class_get_field_from_name, il2cpp_class_get_method_from_name, il2cpp_field_get_type, il2cpp_class_from_type, il2cpp_object_new, il2cpp_runtime_invoke, il2cpp_string_new_utf16},
         symbols::{get_field_from_name, set_field_object_value, set_field_value},
         types::*
     }
@@ -56,8 +56,13 @@ unsafe fn inject_custom_ruby_blocks(this: *mut Il2CppObject, blocks: &[CustomRub
                 il2cpp_runtime_invoke(data_ctor, data_obj as *mut c_void, std::ptr::null_mut(), std::ptr::null_mut());
             }
 
-            set_field_value(data_obj, START_INDEX_FIELD, &invalid_idx);
-            set_field_value(data_obj, END_INDEX_FIELD, &invalid_idx);
+            // StartIndex/EndIndex don't exist on Global
+            if !START_INDEX_FIELD.is_null() {
+                set_field_value(data_obj, START_INDEX_FIELD, &invalid_idx);
+            }
+            if !END_INDEX_FIELD.is_null() {
+                set_field_value(data_obj, END_INDEX_FIELD, &invalid_idx);
+            }
             set_field_value(data_obj, CHAR_X_FIELD, &ruby.char_x);
             set_field_value(data_obj, CHAR_Y_FIELD, &ruby.char_y);
 
@@ -112,8 +117,9 @@ pub fn init(umamusume: *const Il2CppImage) {
         RUBYBLOCKDATA_CLASS = RubyBlockData;
         RUBYDATA_CLASS = RubyData;
 
-        START_INDEX_FIELD = get_field_from_name(RUBYDATA_CLASS, c"StartIndex");
-        END_INDEX_FIELD = get_field_from_name(RUBYDATA_CLASS, c"EndIndex");
+        // Optional (JP only), looked up without the NULL warning
+        START_INDEX_FIELD = il2cpp_class_get_field_from_name(RUBYDATA_CLASS, c"StartIndex".as_ptr());
+        END_INDEX_FIELD = il2cpp_class_get_field_from_name(RUBYDATA_CLASS, c"EndIndex".as_ptr());
         CHAR_X_FIELD = get_field_from_name(RUBYDATA_CLASS, c"CharX");
         CHAR_Y_FIELD = get_field_from_name(RUBYDATA_CLASS, c"CharY");
         RUBY_TEXT_FIELD = get_field_from_name(RUBYDATA_CLASS, c"RubyText");

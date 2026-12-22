@@ -40,6 +40,11 @@ extern "C" fn set_MaxShadowDistance(this: *mut Il2CppObject, value: f32) {
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
+    // Gallop.RenderPipeline::CameraData is JP-only; GL uses URP's CameraData.
+    if Hachimi::instance().game.region != Region::Japan {
+        return;
+    }
+
     get_class_or_return!(umamusume, "Gallop.RenderPipeline", CameraData);
     unsafe {
         CLASS = CameraData;

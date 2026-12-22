@@ -1,5 +1,5 @@
 use crate::{
-    core::taskbar::{self, TBPF_NORMAL, TBPF_NOPROGRESS},
+    core::{game::Region, Hachimi, taskbar::{self, TBPF_NORMAL, TBPF_NOPROGRESS}},
     il2cpp::{
         symbols::{get_field_from_name, get_field_value, get_method_addr}, types::{FieldInfo, Il2CppImage, Il2CppObject},
     },
@@ -37,6 +37,11 @@ extern "C" fn IncrementProgressGauge(this: *mut Il2CppObject) {
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
+    // Schedule book auto-play doesn't exist on Global
+    if Hachimi::instance().game.region == Region::Global {
+        return;
+    }
+
     get_class_or_return!(umamusume, Gallop, PartsScheduleBookAutoPlayScreen);
 
     let show_addr = get_method_addr(PartsScheduleBookAutoPlayScreen, c"ShowScreen", 2);

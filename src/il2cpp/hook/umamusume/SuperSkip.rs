@@ -157,7 +157,7 @@ extern "C" fn StoryView_OnStartPlayingTimeline(this: *mut Il2CppObject) {
 }
 
 static mut STORY_PLAY_MODE_FIELD: *mut FieldInfo = null_mut(); // StoryTimelineController.CurrentPlayMode
-static STORY_PLAY_MODE_STATIC: AtomicBool = AtomicBool::new(false); // a static field (JP), not per timeline
+static STORY_PLAY_MODE_STATIC: AtomicBool = AtomicBool::new(false); // a static field (Global and JP), not per timeline
 static STORY_PLAY_MODE_GRAND_LIVE: AtomicI32 = AtomicI32::new(i32::MIN); // PlayMode.GrandLive
 
 // Zeroed first, so a short copy can't leave garbage (init checked the field is an Int32 enum).
@@ -256,9 +256,9 @@ fn tick_story() {
     }
 }
 
-// ---- Shop item-use performance (scenario free shop) ----
-// The coroutine is run to its end in one call (its waits are ignored), then the dialog that
-// was in front before the drive is closed on a later tick, if it is still in front.
+// ---- Shop item-use performance (scenario free shop, Grandmasters spirit use) ----
+// The coroutine is run to its end in one call (its waits are ignored), then, for the free shop
+// only, the dialog that was in front before the drive is closed on a later tick, if still in front.
 
 const SHOP_MAX_STEPS: u32 = 32;
 const SHOP_CLOSE_WINDOW: Duration = Duration::from_secs(2);
@@ -300,7 +300,16 @@ fn shop_close_gate(age: Duration, armed_tick: u32, tick: u32) -> Gate {
 }
 
 extern "C" fn ShopUsePerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
-    let orig = get_orig_fn!(ShopUsePerf_MoveNext, MoveNextFn);
+    shop_move_next(get_orig_fn!(ShopUsePerf_MoveNext, MoveNextFn), enumerator, true)
+}
+
+// Same coroutine template (same waits, the callback invoked inside it), but no dialog-closing
+// wipe (no onCloseWipe), so no dialog is closed after it.
+extern "C" fn VenusSpiritPerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+    shop_move_next(get_orig_fn!(VenusSpiritPerf_MoveNext, MoveNextFn), enumerator, false)
+}
+
+fn shop_move_next(orig: MoveNextFn, enumerator: *mut Il2CppObject, close_dialog: bool) -> bool {
     if enumerator.is_null() || SHOP_DRIVING.load(Ordering::Acquire)
         || SHOP_LEFT.load(Ordering::Relaxed) == enumerator as usize || !shop_enabled() {
         return orig(enumerator);
@@ -317,7 +326,7 @@ extern "C" fn ShopUsePerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
     match res {
         Drive::Done(n) => {
             info!("superskip: shop performance driven in {} steps (dialog in front {:p})", n, front);
-            if !front.is_null() {
+            if close_dialog && !front.is_null() {
                 *lock(&SHOP_CLOSE) = Some((Instant::now(), TICKS.load(Ordering::Relaxed), GCHandle::new_weak_ref(front, false)));
                 SHOP_CLOSE_PENDING.store(true, Ordering::Release);
             }
@@ -352,6 +361,27 @@ extern "C" fn ShopUsePerf_PlayUseItemPerformanceCoroutine(
     if !enumerator.is_null() && shop_enabled() {
         if let Err(e) = IEnumerator::<*mut Il2CppObject>::from(enumerator).hook_move_next(ShopUsePerf_MoveNext) {
             error!("superskip: shop MoveNext hook failed: {}", e);
+        }
+    }
+    enumerator
+}
+
+// PlayUseItemPerformanceCoroutine(root, hpGauge, motivationButton, onCompleteInitializeFlash, callback)
+type VenusSpiritPerfCoroutineFn = extern "C" fn(
+    this: *mut Il2CppObject, root: *mut Il2CppObject, hp_gauge: *mut Il2CppObject, motivation_button: *mut Il2CppObject,
+    on_complete_initialize_flash: *mut Il2CppObject, callback: *mut Il2CppObject
+) -> *mut Il2CppObject;
+extern "C" fn VenusSpiritPerf_PlayUseItemPerformanceCoroutine(
+    this: *mut Il2CppObject, root: *mut Il2CppObject, hp_gauge: *mut Il2CppObject, motivation_button: *mut Il2CppObject,
+    on_complete_initialize_flash: *mut Il2CppObject, callback: *mut Il2CppObject
+) -> *mut Il2CppObject {
+    let enumerator = get_orig_fn!(VenusSpiritPerf_PlayUseItemPerformanceCoroutine, VenusSpiritPerfCoroutineFn)(
+        this, root, hp_gauge, motivation_button, on_complete_initialize_flash, callback
+    );
+    SHOP_LEFT.store(0, Ordering::Relaxed); // a new enumerator may reuse the old address
+    if !enumerator.is_null() && shop_enabled() {
+        if let Err(e) = IEnumerator::<*mut Il2CppObject>::from(enumerator).hook_move_next(VenusSpiritPerf_MoveNext) {
+            error!("superskip: spirit use MoveNext hook failed: {}", e);
         }
     }
     enumerator
@@ -998,7 +1028,7 @@ fn init_story(umamusume: *const Il2CppImage) {
         return;
     }
     let global = Hachimi::instance().game.region == Region::Global;
-    // an instance field on Global, a static one on JP (the current story's mode either way)
+    // a static field on Global and JP (the current story's mode); a per-timeline field is also handled
     let play_mode = get_field_from_name(StoryTimelineController, c"CurrentPlayMode");
     let grand_live = find_nested_class(StoryTimelineController, c"PlayMode")
         .map(|pm| get_field_from_name(pm, c"GrandLive")).unwrap_or(null_mut());
@@ -1025,6 +1055,20 @@ fn init_shop(umamusume: *const Il2CppImage) {
 
     let PlayUseItemPerformanceCoroutine_addr = get_method_addr(PartsSingleModeScenarioFreeUseItemPerformance, c"PlayUseItemPerformanceCoroutine", 6);
     new_hook!(PlayUseItemPerformanceCoroutine_addr, ShopUsePerf_PlayUseItemPerformanceCoroutine);
+
+    // Grandmasters spirit use. ponytail: Global only, the class layout is only checked there.
+    if Hachimi::instance().game.region != Region::Global {
+        return;
+    }
+    let venus = get_class(umamusume, c"Gallop", c"PartsSingleModeScenarioVenusUseVenusSpiritPerformance")
+        .ok().and_then(|class| get_method(class, c"PlayUseItemPerformanceCoroutine", 5).ok());
+    let Some(method) = venus else {
+        info!("superskip: Grandmasters spirit use performance not found, left alone");
+        return;
+    };
+    let VenusSpiritPerfCoroutine_addr = unsafe { (*method).methodPointer };
+    new_hook!(VenusSpiritPerfCoroutine_addr, VenusSpiritPerf_PlayUseItemPerformanceCoroutine);
+    info!("superskip: Grandmasters spirit use performance skip ready");
 }
 
 fn init_rival(umamusume: *const Il2CppImage) {

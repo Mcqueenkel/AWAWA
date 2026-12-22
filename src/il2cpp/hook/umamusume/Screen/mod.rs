@@ -14,7 +14,7 @@ use crate::{
     il2cpp::{
         api::il2cpp_field_static_set_value,
         hook::UnityEngine_CoreModule::Screen as UnityScreen,
-        symbols::{MoveNextFn, get_field_from_name},
+        symbols::{MoveNextFn, get_class, get_field_from_name},
     },
 };
 
@@ -378,8 +378,11 @@ pub fn init(umamusume: *const Il2CppImage) {
         let get_Height_addr = get_method_addr(Screen, c"get_Height", 0);
         new_hook!(get_Height_addr, get_Height);
 
-        let SetResolution_addr = get_method_addr(Screen, c"SetResolution", 5);
-        new_hook!(SetResolution_addr, SetResolution);
+        // ponytail: GL has only SetResolution(w, h, fullscreen, forceUpdate) and the hook is a passthrough there anyway
+        if Hachimi::instance().game.region != Region::Global {
+            let SetResolution_addr = get_method_addr(Screen, c"SetResolution", 5);
+            new_hook!(SetResolution_addr, SetResolution);
+        }
 
         let IsCurrentOrientation_addr = get_method_addr(Screen, c"IsCurrentOrientation", 1);
         new_hook!(IsCurrentOrientation_addr, IsCurrentOrientation);
@@ -400,7 +403,11 @@ pub fn init(umamusume: *const Il2CppImage) {
         );
 
         unsafe {
-            GET_ISLANDSCAPE_MODE_ADDR = get_method_addr(Screen, c"get_IsLandscapeMode", 0);
+            // GL moved the static get_IsLandscapeMode() from Screen to UIManager
+            let landscape_class = if Hachimi::instance().game.region == Region::Global {
+                get_class(umamusume, c"Gallop", c"UIManager").unwrap_or(Screen)
+            } else { Screen };
+            GET_ISLANDSCAPE_MODE_ADDR = get_method_addr(landscape_class, c"get_IsLandscapeMode", 0);
             GET_ISSPLITWINDOW_ADDR = get_method_addr(Screen, c"get_IsSplitWindow", 0);
             ORIGINAL_SCREEN_WIDTH_FIELD = get_field_from_name(Screen, c"_originalScreenWidth");
             ORIGINAL_SCREEN_HEIGHT_FIELD = get_field_from_name(Screen, c"_originalScreenHeight");

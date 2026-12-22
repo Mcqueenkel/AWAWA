@@ -6,7 +6,7 @@ use crate::{
     il2cpp::{
         ext::Il2CppStringExt,
         hook::UnityEngine_CoreModule::{Camera, Object, Transform},
-        symbols::{get_method_addr, get_method_overload_addr, Array},
+        symbols::{get_method_addr, get_method_overload, get_method_overload_addr, Array},
         types::*,
     },
 };
@@ -117,11 +117,13 @@ extern "C" fn RaceCameraManager_ChangeCameraMode(this: *mut Il2CppObject, mode: 
     get_orig_fn!(RaceCameraManager_ChangeCameraMode, RaceChangeCameraModeFn)(this, mode, is_skip);
 }
 
-// public bool PlayEventCamera(int targetHorseIndex, int[] rivalHorseIndexArray, int cameraId, bool isForceInPlaying = False, bool isForceUnPlayableArea = False) { }
+// JP: public bool PlayEventCamera(int targetHorseIndex, int[] rivalHorseIndexArray, int cameraId, bool isForceInPlaying = False, bool isForceUnPlayableArea = False) { }
+// GL: public bool PlayEventCamera(int targetHorseIndex, int rivalHorseIndex, int cameraId, bool isForceInPlaying = False, bool isForceUnPlayableArea = False) { }
+// ponytail: the rival arg (int on GL, int[] on JP) fills one register slot either way and is only forwarded, so it stays opaque
 type RacePlayEventCameraFn = extern "C" fn(
     this: *mut Il2CppObject,
     targetHorseIndex: i32,
-    rivalHorseIndexArray: *mut Il2CppArray,
+    rivalHorseIndex: usize,
     cameraId: i32,
     isForceInPlaying: bool,
     isForceUnPlayableArea: bool,
@@ -129,7 +131,7 @@ type RacePlayEventCameraFn = extern "C" fn(
 extern "C" fn RaceCameraManager_PlayEventCamera(
     this: *mut Il2CppObject,
     targetHorseIndex: i32,
-    rivalHorseIndexArray: *mut Il2CppArray,
+    rivalHorseIndex: usize,
     cameraId: i32,
     isForceInPlaying: bool,
     isForceUnPlayableArea: bool,
@@ -137,7 +139,7 @@ extern "C" fn RaceCameraManager_PlayEventCamera(
     if free_camera::is_scene_enabled(CameraScene::Race) {
         return false;
     }
-    get_orig_fn!(RaceCameraManager_PlayEventCamera, RacePlayEventCameraFn)(this, targetHorseIndex, rivalHorseIndexArray, cameraId, isForceInPlaying, isForceUnPlayableArea)
+    get_orig_fn!(RaceCameraManager_PlayEventCamera, RacePlayEventCameraFn)(this, targetHorseIndex, rivalHorseIndex, cameraId, isForceInPlaying, isForceUnPlayableArea)
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
@@ -153,7 +155,18 @@ pub fn init(umamusume: *const Il2CppImage) {
     let RaceCameraManager_ChangeCameraMode_addr = get_method_addr(RaceCameraManager, c"ChangeCameraMode", 2);
     new_hook!(RaceCameraManager_ChangeCameraMode_addr, RaceCameraManager_ChangeCameraMode);
 
-    let RaceCameraManager_PlayEventCamera_addr = get_method_overload_addr(
+    // GL overload first; JP fallback keeps the old lookup (and its warning) when neither exists
+    let RaceCameraManager_PlayEventCamera_addr = get_method_overload(
+        RaceCameraManager,
+        "PlayEventCamera",
+        &[
+            Il2CppTypeEnum_IL2CPP_TYPE_I4, // int targetHorseIndex
+            Il2CppTypeEnum_IL2CPP_TYPE_I4, // int rivalHorseIndex
+            Il2CppTypeEnum_IL2CPP_TYPE_I4, // int cameraId
+            Il2CppTypeEnum_IL2CPP_TYPE_BOOLEAN, // bool isForceInPlaying
+            Il2CppTypeEnum_IL2CPP_TYPE_BOOLEAN // bool isForceUnPlayableArea
+        ]
+    ).map(|m| unsafe { (*m).methodPointer }).unwrap_or_else(|_| get_method_overload_addr(
         RaceCameraManager,
         "PlayEventCamera",
         &[
@@ -163,7 +176,7 @@ pub fn init(umamusume: *const Il2CppImage) {
             Il2CppTypeEnum_IL2CPP_TYPE_BOOLEAN, // bool isForceInPlaying
             Il2CppTypeEnum_IL2CPP_TYPE_BOOLEAN // bool isForceUnPlayableArea
         ]
-    );
+    ));
     new_hook!(RaceCameraManager_PlayEventCamera_addr, RaceCameraManager_PlayEventCamera);
 }
 

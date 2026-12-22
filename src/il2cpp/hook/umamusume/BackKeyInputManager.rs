@@ -1,4 +1,5 @@
 use crate::{
+    core::{game::Region, Hachimi},
     il2cpp::{
         symbols::get_method_addr,
         types::*,
@@ -36,6 +37,11 @@ extern "C" fn get_IsRightMouseButtonPressedForBack(this: *mut Il2CppObject) -> b
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
+    // GL BackKeyInputManager has neither IsTriggeredBackKey nor get_IsRightMouseButtonPressedForBack
+    if Hachimi::instance().game.region == Region::Global {
+        return;
+    }
+
     get_class_or_return!(umamusume, "Gallop", BackKeyInputManager);
 
     let is_triggered_back_key_addr = get_method_addr(BackKeyInputManager, c"IsTriggeredBackKey", 0);
