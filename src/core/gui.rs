@@ -5307,6 +5307,10 @@ impl Gui {
         }
 
         self.menu_visible = val;
+        self.show_menu = val; // or the next toggle_menu() only flips it back to false
+        if !val {
+            card_menu::hidden(&mut self.card_menu);
+        }
         IS_CONSUMING_INPUT.store(val, atomic::Ordering::Release);
         GUI_INPUT_ACTIVE.store(val, atomic::Ordering::Release);
     }
@@ -8234,6 +8238,11 @@ impl ConfigEditor {
                 }
             });
         }
+        // Restore defaults also resets the theme; otherwise an open theme editor keeps its preview
+        let theme = |c: &hachimi::Config| (c.ui_accent_color, c.ui_window_fill, c.ui_panel_fill, c.ui_extreme_bg_color, c.ui_text_color, c.ui_window_rounding);
+        if theme(&self.config) != theme(&Hachimi::instance().config.load()) {
+            enqueue_theme_preview(self.config.clone());
+        }
         save_and_reload_config(self.config.clone());
     }
 
@@ -8278,6 +8287,7 @@ struct FirstTimeSetupWindow {
     id: egui::Id,
     meta_index_url: String,
     config: hachimi::Config,
+    base_config: Arc<hachimi::Config>, // the saved config the draft was last synced with
     index_request: Arc<AsyncRequest<Vec<RepoInfo>>>,
     current_page: usize,
     current_tl_repo: Option<String>,
@@ -8287,11 +8297,13 @@ struct FirstTimeSetupWindow {
 
 impl FirstTimeSetupWindow {
     fn new() -> FirstTimeSetupWindow {
-        let config = (**Hachimi::instance().config.load()).clone();
+        let base_config = Hachimi::instance().config.load_full();
+        let config = (*base_config).clone();
         FirstTimeSetupWindow {
             id: random_id(),
             meta_index_url: config.meta_index_url.clone(),
             config,
+            base_config,
             index_request: Arc::new(tl_repo::new_meta_index_request()),
             current_page: 0,
             current_tl_repo: None,
@@ -8305,6 +8317,18 @@ impl Window for FirstTimeSetupWindow {
     fn run(&mut self, ctx: &egui::Context) -> bool {
         let mut open = true;
         let mut page_open = true;
+
+        // take over what was saved elsewhere, so a save here doesn't revert it
+        let live = Hachimi::instance().config.load_full();
+        if !Arc::ptr_eq(&live, &self.base_config) {
+            merge_config_diff(&mut self.config, &self.base_config, &live);
+            // the text box too, unless it is being edited
+            if live.meta_index_url != self.base_config.meta_index_url && self.meta_index_url == self.base_config.meta_index_url {
+                self.meta_index_url = live.meta_index_url.clone();
+                self.index_request = Arc::new(tl_repo::new_meta_index_request());
+            }
+            self.base_config = live;
+        }
 
         if let Some(raw) = self.pending_keybind.lock().unwrap().take() {
             #[cfg(target_os = "windows")]
@@ -8632,7 +8656,11 @@ impl Window for LiveVocalsSwapWindow {
 
         if save_clicked {
             self.config.live_vocals_swap_presets.retain(|_, v| v.iter().any(|&c| c != 0));
-            save_and_reload_config(self.config.clone());
+            // only this window's fields: the snapshot from open time would revert anything saved since
+            let mut live = (**Hachimi::instance().config.load()).clone();
+            live.live_vocals_swap = self.config.live_vocals_swap;
+            live.live_vocals_swap_presets = self.config.live_vocals_swap_presets.clone();
+            save_and_reload_config(live);
         }
 
         open &= open2;
@@ -8790,7 +8818,10 @@ impl Window for ShortcutsEditWindow {
         });
 
         if save_clicked {
-            save_and_reload_config(std::mem::take(&mut self.config));
+            // only this window's field: the snapshot from open time would revert anything saved since
+            let mut live = (**Hachimi::instance().config.load()).clone();
+            live.shortcuts = std::mem::take(&mut self.config.shortcuts);
+            save_and_reload_config(live);
         }
 
         open &= open2;
@@ -10054,7 +10085,12 @@ impl Window for FreeCameraSettingsWindow {
         }
 
         if save_clicked {
-            save_and_reload_config(self.config.clone());
+            // only this window's fields: the snapshot from open time would revert anything saved since
+            let mut live = (**Hachimi::instance().config.load()).clone();
+            let enabled = live.free_camera.enabled; // belongs to the Gameplay page
+            live.free_camera = self.config.free_camera.clone();
+            live.free_camera.enabled = enabled;
+            save_and_reload_config(live);
         }
 
         open &= open2;
@@ -10064,17 +10100,14 @@ impl Window for FreeCameraSettingsWindow {
 
 struct ThemeEditorWindow {
     id: egui::Id,
-    config: hachimi::Config,
-    old_config: hachimi::Config
+    config: hachimi::Config
 }
 
 impl ThemeEditorWindow {
     fn new() -> ThemeEditorWindow {
-        let current_cfg = (**Hachimi::instance().config.load()).clone();
         ThemeEditorWindow {
             id: random_id(),
-            config: current_cfg.clone(),
-            old_config: current_cfg
+            config: (**Hachimi::instance().config.load()).clone()
         }
     }
 }
@@ -10124,6 +10157,13 @@ pub fn theme_color_row(ui: &mut egui::Ui, label: &str, color: &mut egui::Color32
     changed
 }
 
+impl Drop for ThemeEditorWindow {
+    // however it closes (Cancel, X, shortcut key, hide-UI + K), end on the saved theme
+    fn drop(&mut self) {
+        enqueue_theme_preview((**Hachimi::instance().config.load()).clone());
+    }
+}
+
 impl Window for ThemeEditorWindow {
     fn shortcut_window_option(&self) -> Option<ShortcutOption> {
         Some(ShortcutOption::ThemeEditor)
@@ -10134,7 +10174,6 @@ impl Window for ThemeEditorWindow {
         let mut open = true;
         let mut open2 = true;
         let mut theme_changed = false;
-        let mut cancel_clicked = false;
         let mut save_clicked = false;
         let mut reset_clicked = false;
 
@@ -10178,7 +10217,6 @@ impl Window for ThemeEditorWindow {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                             if ui.button(t!("cancel")).clicked() {
-                                cancel_clicked = true;
                                 open2 = false;
                             }
                             if ui.button(t!("save")).clicked() {
@@ -10193,11 +10231,6 @@ impl Window for ThemeEditorWindow {
 
         if theme_changed {
             enqueue_theme_preview(self.config.clone());
-        }
-
-        if cancel_clicked {
-            enqueue_theme_preview(self.old_config.clone());
-            open2 = false;
         }
 
         if save_clicked {

@@ -19,7 +19,7 @@ use crate::{
 };
 
 #[cfg(target_os = "android")]
-extern "C" fn ChangeScreenOrientationLandscapeAsync_MoveNext(
+extern "C-unwind" fn ChangeScreenOrientationLandscapeAsync_MoveNext(
     enumerator: *mut Il2CppObject,
 ) -> bool {
     use crate::il2cpp::symbols::MoveNextFn;
@@ -32,7 +32,7 @@ extern "C" fn ChangeScreenOrientationLandscapeAsync_MoveNext(
 }
 
 #[cfg(target_os = "android")]
-extern "C" fn ChangeScreenOrientationPortraitAsync_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn ChangeScreenOrientationPortraitAsync_MoveNext(enumerator: *mut Il2CppObject) -> bool {
     use crate::il2cpp::symbols::MoveNextFn;
     let moved = get_orig_fn!(ChangeScreenOrientationPortraitAsync_MoveNext, MoveNextFn)(enumerator);
     if !moved {
@@ -202,7 +202,7 @@ extern "C" fn WaitDeviceOrientation(target: ScreenOrientation) -> IEnumerator {
 }
 
 #[cfg(target_os = "windows")]
-extern "C" fn WaitDeviceOrientation_MoveNext(_enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn WaitDeviceOrientation_MoveNext(_enumerator: *mut Il2CppObject) -> bool {
     if crate::windows::wnd_hook::close_freeform_window_for_landscape() {
         return get_orig_fn!(WaitDeviceOrientation_MoveNext, MoveNextFn)(_enumerator);
     }
@@ -247,7 +247,7 @@ pub fn should_force_orientation() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-extern "C" fn ChangeScreenOrientation_MoveNext(_enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn ChangeScreenOrientation_MoveNext(_enumerator: *mut Il2CppObject) -> bool {
     if crate::windows::wnd_hook::close_freeform_window_for_landscape() {
         return get_orig_fn!(ChangeScreenOrientation_MoveNext, MoveNextFn)(_enumerator);
     }
@@ -278,7 +278,7 @@ extern "C" fn ChangeScreenOrientationLandscapeAsyncWindows() -> IEnumerator {
 }
 
 #[cfg(target_os = "windows")]
-extern "C" fn ChangeScreenOrientationLandscapeAsyncWindows_MoveNext(
+extern "C-unwind" fn ChangeScreenOrientationLandscapeAsyncWindows_MoveNext(
     _enumerator: *mut Il2CppObject,
 ) -> bool {
     if crate::windows::wnd_hook::close_freeform_window_for_landscape() {
@@ -315,7 +315,7 @@ extern "C" fn ChangeScreenOrientationPortraitAsyncWindows() -> IEnumerator {
 }
 
 #[cfg(target_os = "windows")]
-extern "C" fn ChangeScreenOrientationPortraitAsyncWindows_MoveNext(
+extern "C-unwind" fn ChangeScreenOrientationPortraitAsyncWindows_MoveNext(
     _enumerator: *mut Il2CppObject,
 ) -> bool {
     if Hachimi::instance().config.load().windows.freeform_window {

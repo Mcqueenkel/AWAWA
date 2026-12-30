@@ -138,6 +138,9 @@ pub(super) fn run(gui: &mut Gui) {
     }
 
     gui.menu_close_contract();
+    if !gui.menu_visible {
+        hidden(&mut gui.card_menu); // now: with nothing else on screen the next frame is skipped
+    }
     out.apply(gui);
 }
 

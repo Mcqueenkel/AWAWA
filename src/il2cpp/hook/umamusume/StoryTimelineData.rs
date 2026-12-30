@@ -143,7 +143,6 @@ pub fn on_LoadAsset(_bundle: *mut Il2CppObject, this: *mut Il2CppObject, name: &
         font_size,
         line_width,
         story_view_line_width,
-        size: StoryTimelineTextClipData::get_Size(this),
     };
 
     let Some(dict): Option<StoryTimelineDataDict> = localized_data.load_assets_dict(Some(&dict_path)).or_else(|| {
@@ -215,7 +214,7 @@ pub fn on_LoadAsset(_bundle: *mut Il2CppObject, this: *mut Il2CppObject, name: &
                     }
                 }
                 else {
-                    let size = StoryTimelineTextClipData::get_Size(this);
+                    let size = StoryTimelineTextClipData::get_Size(clip_data);
                     if size == StoryTimelineTextClipData::FontSize_Default {
                         if let Some(fitted) = utils::wrap_fit_text(text, line_width, line_count, font_size) {
                             modified_text = Some(fitted);
@@ -431,7 +430,6 @@ struct WrapParams {
     font_size: i32,
     line_width: i32,
     story_view_line_width: i32,
-    size: i32,
 }
 
 fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::PathBuf, wp: WrapParams) {
@@ -440,6 +438,7 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
     };
 
     let mut dict = StoryTimelineDataDict::default();
+    let mut sizes = Vec::new(); // each text block's font size, read here on the main thread
 
     // Step 1: Prepare the tl batch and prepopulate the dict with Some()
     // so we know which ones to fill in later
@@ -458,8 +457,10 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
 
         let Some(clip_data) = StoryTimelineBlockData::get_text_clip(block_data) else {
             dict.text_block_list.push(block_dict);
+            sizes.push(StoryTimelineTextClipData::FontSize_Default);
             continue;
         };
+        sizes.push(StoryTimelineTextClipData::get_Size(clip_data));
 
         let name = StoryTimelineTextClipData::get_Name(clip_data);
         if !name.is_null() && unsafe { (*name).length > 0 } {
@@ -517,8 +518,9 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
 
         let no_wrap = dict.no_wrap;
 
-        let process_wrap = |text: &str, is_text_block: bool| -> String {
-            if no_wrap || !is_text_block {
+        // size: the text block's font size, None for anything else (never wrapped)
+        let process_wrap = |text: &str, size: Option<i32>| -> String {
+            if no_wrap || size.is_none() {
                 return text.to_string();
             }
             if wp.is_story_view {
@@ -526,7 +528,7 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
                     return wrapped.join(" \n");
                 }
             } else {
-                if wp.size == StoryTimelineTextClipData::FontSize_Default {
+                if size == Some(StoryTimelineTextClipData::FontSize_Default) {
                     if let Some(fitted) = crate::core::utils::wrap_fit_text(text, wp.line_width, wp.line_count, wp.font_size) {
                         return fitted;
                     }
@@ -568,7 +570,7 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
                     if !text.is_empty() {
                         let trans = sugoi.get_cached(text).or_else(|| sugoi.translate_one(text.clone()).ok());
                         if let Some(t) = trans {
-                            let final_t = process_wrap(&t, true);
+                            let final_t = process_wrap(&t, Some(sizes[i]));
                             let _ = tx.send((text.clone(), final_t));
                             *text = t;
 
@@ -581,7 +583,7 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
                     if !choice.is_empty() {
                         let trans = sugoi.get_cached(choice).or_else(|| sugoi.translate_one(choice.clone()).ok());
                         if let Some(t) = trans {
-                            let final_t = process_wrap(&t, false);
+                            let final_t = process_wrap(&t, None);
                             let _ = tx.send((choice.clone(), final_t));
                             *choice = t;
                             updates_made += 1;
@@ -593,7 +595,7 @@ fn dispatch_auto_tl_async(this: *mut Il2CppObject, full_dict_path: std::path::Pa
                     if !color_text.is_empty() {
                         let trans = sugoi.get_cached(color_text).or_else(|| sugoi.translate_one(color_text.clone()).ok());
                         if let Some(t) = trans {
-                            let final_t = process_wrap(&t, false);
+                            let final_t = process_wrap(&t, None);
                             let _ = tx.send((color_text.clone(), final_t));
                             *color_text = t;
                             updates_made += 1;

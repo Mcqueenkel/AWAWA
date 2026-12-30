@@ -40,7 +40,7 @@ extern "C" fn GetChangeViewOrientation(this: *mut Il2CppObject, retOrientation: 
     enumerator
 }
 
-extern "C" fn GetChangeViewOrientation_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn GetChangeViewOrientation_MoveNext(enumerator: *mut Il2CppObject) -> bool {
     let moved = get_orig_fn!(GetChangeViewOrientation_MoveNext, MoveNextFn)(enumerator);
     if !moved { // hasn't moved = enumerator just finished
         unsafe {

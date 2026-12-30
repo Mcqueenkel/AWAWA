@@ -882,6 +882,7 @@ impl FreeCameraState {
         self.last_config_mode = config.mode;
         self.last_overlay_mode = config.mode;
         self.live_fov = config.live_fov;
+        self.race_fov = config.race_fov;
         self.live_target_position_index =
             config.live_target_position_index.clamp(0, LIVE_POSITION_CHOICES.len() as i32 - 1);
         self.live_target_part_index =

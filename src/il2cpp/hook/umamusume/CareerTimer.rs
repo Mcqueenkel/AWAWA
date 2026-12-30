@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::{utils, Hachimi},
-    il2cpp::{ext::Il2CppObjectExt, symbols::invoke_object_method}
+    il2cpp::{ext::{Il2CppObjectExt, Il2CppStringExt}, symbols::invoke_object_method, types::{Il2CppObject, Il2CppString}}
 };
 use super::{SceneDefine::SceneId, SceneManager, SuperSkip::invoke_i32, WorkDataManager};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Saved {
+    #[serde(default)]
+    career: String, // the career's own start time from the game; empty when unreadable
     started: String, // local time the timer first saw this career
     first_turn: i32,
     last_turn: i32,
@@ -53,6 +55,26 @@ fn current_turn() -> Option<i32> {
     (1..=200).contains(&turn).then_some(turn)
 }
 
+// The career's start time, the same for the whole career. Empty when it can't be read.
+fn career_id() -> String {
+    let get = |obj: *mut Il2CppObject, name: &CStr| invoke_object_method(obj, name, 0, &mut []).filter(|p| !p.is_null());
+    let wdm = WorkDataManager::instance();
+    if wdm.is_null() {
+        return String::new();
+    }
+    get(wdm, c"get_SingleMode")
+        .and_then(|o| get(o, c"get_Character"))
+        .and_then(|o| get(o, c"get_StartTime"))
+        .filter(|&o| unsafe { CStr::from_ptr((*(*o).klass()).name) } == c"String")
+        .map(|o| unsafe { (*(o as *mut Il2CppString)).as_utf16str().to_string() })
+        .unwrap_or_default()
+}
+
+// An unreadable id falls back to the turn rule. A record saved without an id is another career.
+fn same_career(s: &Saved, id: &str) -> bool {
+    id.is_empty() || s.career == id
+}
+
 fn on_result_screen() -> bool {
     let vc = SceneManager::current_view_controller();
     !vc.is_null() && unsafe { CStr::from_ptr((*(*vc).klass()).name) } == c"SingleModeResultViewController"
@@ -78,17 +100,17 @@ fn turn_ok(saved_last: Option<i32>, turn: i32, drop_since: &mut Option<Instant>,
     }
 }
 
-// A turn lower than the saved one means a new career; otherwise the saved one continues.
-fn track(saved: Option<Saved>, turn: i32, resumed: bool) -> Saved {
+// Another career id or a turn lower than the saved one means a new career; otherwise the saved one continues.
+fn track(saved: Option<Saved>, turn: i32, resumed: bool, id: &str) -> Saved {
     match saved {
-        Some(mut s) if turn >= s.last_turn => {
+        Some(mut s) if same_career(&s, id) && turn >= s.last_turn => {
             s.last_turn = turn;
             if resumed {
                 s.sessions += 1;
             }
             s
         }
-        _ => Saved { started: now_text(), first_turn: turn, last_turn: turn, secs: 0.0, sessions: 1 }
+        _ => Saved { career: id.to_owned(), started: now_text(), first_turn: turn, last_turn: turn, secs: 0.0, sessions: 1 }
     }
 }
 
@@ -164,8 +186,9 @@ pub fn tick() {
         st.saved = load();
     }
 
+    let id = career_id();
     if on_result_screen() {
-        if let Some(mut s) = st.saved.take() {
+        if let Some(mut s) = st.saved.take().filter(|s| same_career(s, &id)) {
             s.last_turn = current_turn().map_or(s.last_turn, |t| t.max(s.last_turn));
             finish(&s);
         }
@@ -175,10 +198,11 @@ pub fn tick() {
     }
 
     let Some(turn) = current_turn() else { return };
-    if !turn_ok(st.saved.as_ref().map(|s| s.last_turn), turn, &mut st.drop_since, now) {
+    let same = st.saved.as_ref().is_none_or(|s| same_career(s, &id));
+    if same && !turn_ok(st.saved.as_ref().map(|s| s.last_turn), turn, &mut st.drop_since, now) {
         return;
     }
-    st.saved = Some(track(st.saved.take(), turn, std::mem::take(&mut st.resume_pending)));
+    st.saved = Some(track(st.saved.take(), turn, std::mem::take(&mut st.resume_pending), &id));
 
     if now >= st.next_save {
         st.next_save = now + SAVE_EVERY;
@@ -192,14 +216,21 @@ mod tests {
 
     #[test]
     fn career_timer_tracking() {
-        let first = track(None, 1, true);
+        let first = track(None, 1, true, "");
         assert_eq!((first.first_turn, first.last_turn, first.sessions), (1, 1, 1));
-        let mid = track(Some(Saved { secs: 60.0, ..first.clone() }), 30, false);
+        let mid = track(Some(Saved { secs: 60.0, ..first.clone() }), 30, false, "");
         assert_eq!((mid.last_turn, mid.sessions, mid.secs), (30, 1, 60.0));
-        let resumed = track(Some(mid.clone()), 30, true);
+        let resumed = track(Some(mid.clone()), 30, true, "");
         assert_eq!(resumed.sessions, 2, "same turn after a restart continues");
-        let fresh = track(Some(mid), 1, true);
+        let fresh = track(Some(mid), 1, true, "");
         assert_eq!((fresh.first_turn, fresh.secs, fresh.sessions), (1, 0.0, 1), "lower turn: new career");
+        let a = track(None, 10, true, "A");
+        let b = track(Some(a.clone()), 30, true, "B");
+        assert_eq!((b.first_turn, b.sessions, b.career.as_str()), (30, 1, "B"), "another career at a later turn");
+        assert_eq!(track(Some(a.clone()), 30, true, "").first_turn, 10, "unreadable id: the turn rule");
+        assert_eq!(track(Some(a), 30, true, "A").sessions, 2, "same career resumed");
+        let old: Saved = serde_json::from_str(r#"{"started":"x","first_turn":10,"last_turn":10,"secs":5.0,"sessions":1}"#).unwrap();
+        assert_eq!(track(Some(old), 30, true, "B").first_turn, 30, "a record from before ids is another career");
         let (t0, s) = (Instant::now(), Duration::from_secs);
         let mut since = None;
         assert!(turn_ok(Some(72), 72, &mut since, t0));

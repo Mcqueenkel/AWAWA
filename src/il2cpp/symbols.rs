@@ -278,7 +278,8 @@ pub struct IEnumerator<T = *mut Il2CppObject> {
     _phantom: PhantomData<T>
 }
 
-pub type MoveNextFn = extern "C" fn(*mut Il2CppObject) -> bool;
+// unwind: a coroutine that throws must reach the runtime's handler; through a plain "C" hook it aborts the game
+pub type MoveNextFn = extern "C-unwind" fn(*mut Il2CppObject) -> bool;
 
 impl<T> IEnumerator<T> {
     pub fn iter(&self) -> Option<IEnumeratorIterator<T>> {

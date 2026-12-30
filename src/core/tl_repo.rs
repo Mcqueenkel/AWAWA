@@ -142,8 +142,10 @@ impl LocalRepoInfo {
 pub fn new_meta_index_request() -> AsyncRequest<Vec<RepoInfo>> {
     let meta_index_url = &Hachimi::instance().config.load().meta_index_url;
 
+    // an unparsable address becomes "/", which fails as a normal request error instead of panicking here
+    let uri = meta_index_url.trim().parse::<ureq::http::Uri>().unwrap_or_default();
     let req = ureq::http::Request::builder()
-        .uri(meta_index_url)
+        .uri(uri)
         .method("GET")
         .body(ureq::Body::builder().reader(std::io::empty()))
         .expect("Failed to build meta index request");

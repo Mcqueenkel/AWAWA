@@ -139,7 +139,7 @@ pub fn refresh_after_window_resize(width: i32, height: i32) {
 }
 
 #[cfg(target_os = "android")]
-extern "C" fn WaitBootSetup_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn WaitBootSetup_MoveNext(enumerator: *mut Il2CppObject) -> bool {
     use crate::il2cpp::symbols::MoveNextFn;
     let moved = get_orig_fn!(WaitBootSetup_MoveNext, MoveNextFn)(enumerator);
     if !moved {

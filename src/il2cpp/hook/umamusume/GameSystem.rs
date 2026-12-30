@@ -56,6 +56,8 @@ extern "C" fn GameSystem_Update(this: *mut Il2CppObject) {
     super::RaceExport::tick();
     super::SingleModeStartStepSuccessionSelect::refresh_dialog();
     super::DialogTrainedCharacterDetail::tick();
+    #[cfg(target_os = "windows")]
+    crate::windows::private_server::on_update();
 
     apply_free_camera_live_pause_request();
 
@@ -125,7 +127,7 @@ pub fn on_game_initialized() {
     }
 }
 
-extern "C" fn InitializeGame_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn InitializeGame_MoveNext(enumerator: *mut Il2CppObject) -> bool {
     let moved = get_orig_fn!(InitializeGame_MoveNext, MoveNextFn)(enumerator);
     if !moved {
         // Game has finished initializing

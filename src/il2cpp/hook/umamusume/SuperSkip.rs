@@ -257,8 +257,9 @@ fn tick_story() {
 }
 
 // ---- Shop item-use performance (scenario free shop, Grandmasters spirit use) ----
-// The coroutine is run to its end in one call (its waits are ignored), then, for the free shop
-// only, the dialog that was in front before the drive is closed on a later tick, if still in front.
+// The coroutine is run to its end in one call. Its waits are ignored, except while the flash objects
+// are still being created (over several frames): the steps after that wait use them. Then, for the
+// free shop only, the dialog that was in front before the drive is closed on a later tick, if still in front.
 
 const SHOP_MAX_STEPS: u32 = 32;
 const SHOP_CLOSE_WINDOW: Duration = Duration::from_secs(2);
@@ -274,12 +275,13 @@ fn shop_enabled() -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-enum Drive { Done(u32), Capped, Threw(u32) }
+enum Drive { Done(u32), Loading, Capped, Threw(u32) }
 
-// step: Some(moved) or None when the game threw.
-fn drive(max: u32, mut step: impl FnMut() -> Option<bool>) -> Drive {
+// step: Some(moved) or None when the game threw. loading: the game must wait before the next step.
+fn drive(max: u32, mut step: impl FnMut() -> Option<bool>, loading: impl Fn() -> bool) -> Drive {
     for n in 1..=max {
         match step() {
+            Some(true) if loading() => return Drive::Loading,
             Some(true) => {}
             Some(false) => return Drive::Done(n),
             None => return Drive::Threw(n)
@@ -299,49 +301,70 @@ fn shop_close_gate(age: Duration, armed_tick: u32, tick: u32) -> Gate {
     }
 }
 
-extern "C" fn ShopUsePerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
-    shop_move_next(get_orig_fn!(ShopUsePerf_MoveNext, MoveNextFn), enumerator, true)
+extern "C-unwind" fn ShopUsePerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+    shop_move_next(get_orig_fn!(ShopUsePerf_MoveNext, MoveNextFn), enumerator, c"onCompleteEnd", true)
 }
 
 // Same coroutine template (same waits, the callback invoked inside it), but no dialog-closing
 // wipe (no onCloseWipe), so no dialog is closed after it.
-extern "C" fn VenusSpiritPerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
-    shop_move_next(get_orig_fn!(VenusSpiritPerf_MoveNext, MoveNextFn), enumerator, false)
+extern "C-unwind" fn VenusSpiritPerf_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+    shop_move_next(get_orig_fn!(VenusSpiritPerf_MoveNext, MoveNextFn), enumerator, c"callback", false)
 }
 
-fn shop_move_next(orig: MoveNextFn, enumerator: *mut Il2CppObject, close_dialog: bool) -> bool {
+// A captured object of the coroutine, null when missing.
+fn shop_captured(enumerator: *mut Il2CppObject, name: &CStr) -> *mut Il2CppObject {
+    let field = get_field_from_name(unsafe { (*enumerator).klass() }, name);
+    if field.is_null() { null_mut() } else { get_field_object_value(enumerator, field) }
+}
+
+// The performance is still creating its flash objects. False when the flag can't be read.
+fn shop_loading(performance: *mut Il2CppObject) -> bool {
+    if performance.is_null() {
+        return false;
+    }
+    let field = get_field_from_name(unsafe { (*performance).klass() }, c"_waitInitializeFlashObject");
+    is_bool(field) && get_field_value::<bool>(performance, field)
+}
+
+// end_field: the coroutine's captured completion callback.
+fn shop_move_next(orig: MoveNextFn, enumerator: *mut Il2CppObject, end_field: &CStr, close_dialog: bool) -> bool {
     if enumerator.is_null() || SHOP_DRIVING.load(Ordering::Acquire)
         || SHOP_LEFT.load(Ordering::Relaxed) == enumerator as usize || !shop_enabled() {
         return orig(enumerator);
     }
     let front = DialogManager::GetForeFrontDialog().unwrap_or(null_mut());
+    let performance = shop_captured(enumerator, c"<>4__this");
 
     // Each step goes through the runtime (so a game exception is caught) and back into this
     // hook, which passes it straight to the original while SHOP_DRIVING is set.
     SHOP_DRIVING.store(true, Ordering::Release);
     let res = drive(SHOP_MAX_STEPS, || invoke_object_method(enumerator, c"MoveNext", 0, &mut [])
-        .map(|r| !r.is_null() && unsafe { unbox::<bool>(r) }));
+        .map(|r| !r.is_null() && unsafe { unbox::<bool>(r) }), || shop_loading(performance));
     SHOP_DRIVING.store(false, Ordering::Release);
 
     match res {
-        Drive::Done(n) => {
-            info!("superskip: shop performance driven in {} steps (dialog in front {:p})", n, front);
-            if close_dialog && !front.is_null() {
-                *lock(&SHOP_CLOSE) = Some((Instant::now(), TICKS.load(Ordering::Relaxed), GCHandle::new_weak_ref(front, false)));
-                SHOP_CLOSE_PENDING.store(true, Ordering::Release);
-            }
-            false
-        }
+        Drive::Loading => return true, // the game waits, then its next MoveNext drives on
         Drive::Capped => {
             SHOP_LEFT.store(enumerator as usize, Ordering::Relaxed);
             warn!("superskip: shop performance not done after {} steps, left to the game", SHOP_MAX_STEPS);
-            true
+            return true;
         }
+        Drive::Done(n) => info!("superskip: shop performance driven in {} steps (dialog in front {:p})", n, front),
         Drive::Threw(n) => {
-            warn!("superskip: shop performance threw at step {}", n);
-            false // an exception ends a coroutine in the game too
+            // The coroutine is dead, and the screen behind it waits for its callback (which holds the
+            // performance, so that isn't touched here). ponytail: fires twice if the callback itself threw.
+            warn!("superskip: shop performance threw at step {}, finishing it", n);
+            let end = shop_captured(enumerator, end_field);
+            if invokable(end) {
+                defer_invoke(end);
+            }
         }
     }
+    if close_dialog && !front.is_null() {
+        *lock(&SHOP_CLOSE) = Some((Instant::now(), TICKS.load(Ordering::Relaxed), GCHandle::new_weak_ref(front, false)));
+        SHOP_CLOSE_PENDING.store(true, Ordering::Release);
+    }
+    false
 }
 
 type PlayUseItemPerformanceCoroutineFn = extern "C" fn(
@@ -448,7 +471,7 @@ fn rival_fields(klass: *mut Il2CppClass) -> Option<[*mut FieldInfo; 3]> {
     (*fields).map(|f| f.map(|a| a as *mut FieldInfo))
 }
 
-extern "C" fn RivalEntry_MoveNext(enumerator: *mut Il2CppObject) -> bool {
+extern "C-unwind" fn RivalEntry_MoveNext(enumerator: *mut Il2CppObject) -> bool {
     let orig = get_orig_fn!(RivalEntry_MoveNext, MoveNextFn);
     if enumerator.is_null() || !rival_enabled() {
         return orig(enumerator);
@@ -1260,10 +1283,16 @@ mod tests {
 
     #[test]
     fn shop_drive_and_close() {
+        let ready = || false;
         let mut left = 7;
-        assert_eq!(drive(32, || { left -= 1; Some(left > 0) }), Drive::Done(7));
-        assert_eq!(drive(32, || Some(true)), Drive::Capped);
-        assert_eq!(drive(32, || None), Drive::Threw(1));
+        assert_eq!(drive(32, || { left -= 1; Some(left > 0) }, ready), Drive::Done(7));
+        assert_eq!(drive(32, || Some(true), ready), Drive::Capped);
+        assert_eq!(drive(32, || None, ready), Drive::Threw(1));
+        let steps = std::cell::Cell::new(0);
+        let mut step = || { steps.set(steps.get() + 1); Some(steps.get() < 5) };
+        assert_eq!(drive(32, &mut step, || steps.get() == 2), Drive::Loading, "stops at the loading step");
+        assert_eq!(drive(32, &mut step, || steps.get() == 2), Drive::Done(3), "the next call drives on");
+        assert_eq!(drive(32, || Some(false), || true), Drive::Done(1), "an ended coroutine never waits");
 
         let ms = Duration::from_millis;
         assert_eq!(shop_close_gate(ms(0), 5, 5), Gate::Wait, "same tick as the drive");

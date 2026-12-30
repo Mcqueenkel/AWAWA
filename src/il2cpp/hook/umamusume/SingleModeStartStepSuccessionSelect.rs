@@ -21,7 +21,7 @@ pub struct Affinity {
     pub parents: [i32; 2],
     /// parent 1 + parent 2
     pub pair: i32,
-    /// G1 wins each parent shares with its own parents (+1 each)
+    /// 3 points per G1 race a parent shares with its own parents, or the two parents share
     pub wins: i32,
     pub total: i32,
 }
@@ -92,7 +92,7 @@ fn win_saddles(obj: *mut Il2CppObject) -> Vec<i32> {
         .iter().filter(|e| !e.is_null()).map(|&e| get_field_value::<i32>(e, id)).collect()
 }
 
-/// G1 saddles a parent shares with one of its own parents.
+/// G1 saddles two of them share, by exact id.
 fn shared_g1(a: &[i32], b: &[i32], g1: &[i32]) -> i32 {
     a.iter().filter(|s| g1.contains(s) && b.contains(s)).count() as i32
 }
@@ -100,7 +100,7 @@ fn shared_g1(a: &[i32], b: &[i32], g1: &[i32]) -> i32 {
 fn rel(ids: &[i32]) -> i32 {
     let mut ids = ids.to_vec();
     ids.sort_unstable();
-    ids.dedup(); // a grandparent can be the trainee; the game intersects sets, so a repeat adds nothing
+    ids.dedup(); // the game intersects sets, so a repeat adds nothing
     sql::get_relation_point(&ids)
 }
 
@@ -164,7 +164,9 @@ fn compute(this: *mut Il2CppObject) -> Option<Affinity> {
     };
     let trainee = chara_id(invoke_i32(entry, c"GetCharaId"), "trainee")?; // EntryInfo::GetCharaId is a plain Int32
     let g1 = sql::get_g1_saddle_ids();
-    let jp = Hachimi::instance().game.region == Region::Japan;
+    // each G1 race both won adds 3; exact saddle ids only if the group query fails
+    let wins = |a: &[i32], b: &[i32]| 3 * sql::get_shared_g1_groups(a, b).unwrap_or_else(|| shared_g1(a, b, &g1));
+    let mut parent_saddles: [Vec<i32>; 2] = Default::default();
     let mut a = Affinity::default();
     let mut ids = [None; 2];
     let mut gps = [[None; 2]; 2];
@@ -183,15 +185,17 @@ fn compute(this: *mut Il2CppObject) -> Option<Affinity> {
             // SuccessionCharaData::get_CharaId is a plain Int32
             let Some(gid) = chara_id(invoke_i32(gp, c"get_CharaId"), "grandparent") else { continue };
             gps[i][j] = Some(gid);
-            a.parents[i] += rel(&[trainee, pid, gid]);
-            let gp_saddles = win_saddles(gp);
-            // JP: one race can have several saddle ids, matched by relation group; else (or on failure) exact ids
-            let grouped = if jp { sql::get_shared_g1_groups(&saddles, &gp_saddles) } else { None };
-            a.wins += grouped.unwrap_or_else(|| shared_g1(&saddles, &gp_saddles, &g1));
+            // a grandparent who is the trainee's own character gives no relation points (her G1 wins still count)
+            if gid != trainee {
+                a.parents[i] += rel(&[trainee, pid, gid]);
+            }
+            a.wins += wins(&saddles, &win_saddles(gp));
         }
+        parent_saddles[i] = saddles;
     }
     if let [Some(p1), Some(p2)] = ids {
         a.pair = rel(&[p1, p2]);
+        a.wins += wins(&parent_saddles[0], &parent_saddles[1]);
     }
     a.total = a.parents[0] + a.parents[1] + a.pair + a.wins;
     info!("affinity: trainee={trainee} parents={ids:?} grandparents={gps:?} saddles={saddle_n:?} -> p1={} p2={} pair={} wins={} total={}",

@@ -247,6 +247,17 @@ unsafe extern "C" fn on_game_initialized(_: *mut c_void) {
 
 static MANAGED_HOOKS: AtomicBool = AtomicBool::new(false);
 
+/// Every frame (GameSystem.Update). With the redirect on, the hooks must be in before the first
+/// request is built, or its device and Steam info goes out unhidden.
+pub fn on_update() {
+    if !MANAGED_HOOKS.load(Ordering::Acquire)
+        && POST_INSTALLED.get().is_some() // set after load_config
+        && CONFIG.read().unwrap_or_else(|e| e.into_inner()).enabled
+    {
+        install_managed_hooks();
+    }
+}
+
 /// The hooks that need the game's managed side up. Run from Hachimi's
 /// game-initialized callback -- which never fires when Hachimi attaches late
 /// ("Late loading detected" in hachimi.log) -- and so ALSO from the first API
@@ -266,7 +277,6 @@ fn install_managed_hooks() {
     }
     if CLIENT_LOG.load(Ordering::Acquire) {
         let _ = std::panic::catch_unwind(|| set_client_log(true));
-        dump_classes();
     }
 }
 
@@ -358,14 +368,16 @@ enum Region {
     Jp,
 }
 
-/// From the executable name: the JP Steam build is UmamusumePrettyDerby_Jpn.exe.
+/// From the executable name.
 fn region() -> Region {
     static R: OnceLock<Region> = OnceLock::new();
     *R.get_or_init(|| {
         let mut buf = [0u16; 1024];
         let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
         let exe = String::from_utf16_lossy(&buf[..n.min(buf.len())]).to_ascii_lowercase();
-        if exe.contains("_jpn") {
+        let name = exe.rsplit(['\\', '/']).next().unwrap_or("");
+        // DMM is umamusume.exe, Steam is UmamusumePrettyDerby_Jpn.exe (as in game_impl::get_region)
+        if name == "umamusume.exe" || name.contains("_jpn") {
             Region::Jp
         } else {
             Region::Global
@@ -471,12 +483,17 @@ fn load_config() {
     set_config(enabled, server, host, false);
 }
 
-fn set_config(enabled: bool, server: String, host: String, save: bool) {
+/// False when refused: nothing changed, and the menu shows the server still in use.
+fn set_config(enabled: bool, server: String, host: String, save: bool) -> bool {
     if custom_support::LOADED.load(Ordering::Acquire) {
-        let old = CONFIG.read().unwrap_or_else(|e| e.into_inner());
-        if old.enabled != enabled || old.server != server {
-            notify("A custom master is loaded. Restart before changing servers.");
-            return;
+        let changed = {
+            let old = CONFIG.read().unwrap_or_else(|e| e.into_inner());
+            old.enabled != enabled || old.server != server
+        };
+        if changed {
+            UI.lock().unwrap_or_else(|e| e.into_inner()).reset_from_config();
+            notify("Not changed: a custom master is loaded. Restart before changing servers.");
+            return false;
         }
     }
     {
@@ -489,6 +506,7 @@ fn set_config(enabled: bool, server: String, host: String, save: bool) {
     }
     let mut ui = UI.lock().unwrap_or_else(|e| e.into_inner());
     ui.reset_from_config();
+    true
 }
 
 fn save_config(cfg: &Config) {
@@ -1404,7 +1422,7 @@ const DISTINCT_EXCEPTIONS_MAX: usize = 20_000;
 
 type CtorFn = unsafe extern "C" fn(*mut c_void, *const c_void);
 type CtorMsgFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void);
-type SetBoolFn = unsafe extern "C" fn(*mut c_void, bool, *const c_void);
+type SetBoolFn = unsafe extern "C" fn(*mut c_void, u8, *const c_void);
 type SetIntFn = unsafe extern "C" fn(*mut c_void, i32, *const c_void);
 type LogExceptionFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const c_void);
 type Invoke = unsafe extern "C" fn(*const c_void, *mut c_void, *mut *mut c_void, *mut *mut c_void) -> *mut c_void;
@@ -1449,13 +1467,22 @@ unsafe extern "C" fn hk_exception_ctor_msg(this: *mut c_void, msg: *mut c_void, 
     record_exception(this, msg, false);
 }
 
-unsafe extern "C" fn hk_set_log_enabled(this: *mut c_void, value: bool, mi: *const c_void) {
-    let value = value || CLIENT_LOG.load(Ordering::Acquire);
+static LOGGER_CLASS: AtomicUsize = AtomicUsize::new(0);
+
+/// The two setters are one-instruction bodies the linker shares with every class that has a field
+/// at the same offset, so the hooks also see other objects (read unaligned: it may be a struct).
+unsafe fn is_logger(this: *mut c_void) -> bool {
+    !this.is_null() && (this as *const usize).read_unaligned() == LOGGER_CLASS.load(Ordering::Acquire)
+}
+
+// value: the raw byte, since another class's field there needn't be a bool
+unsafe extern "C" fn hk_set_log_enabled(this: *mut c_void, value: u8, mi: *const c_void) {
+    let value = if CLIENT_LOG.load(Ordering::Acquire) && is_logger(this) { 1 } else { value };
     std::mem::transmute::<usize, SetBoolFn>(trampoline(&LOG_ENABLED_TRAMPOLINE))(this, value, mi);
 }
 
 unsafe extern "C" fn hk_set_filter_log_type(this: *mut c_void, value: i32, mi: *const c_void) {
-    let value = if CLIENT_LOG.load(Ordering::Acquire) { LOG_TYPE_ALL } else { value };
+    let value = if CLIENT_LOG.load(Ordering::Acquire) && is_logger(this) { LOG_TYPE_ALL } else { value };
     std::mem::transmute::<usize, SetIntFn>(trampoline(&FILTER_TRAMPOLINE))(this, value, mi);
 }
 
@@ -1605,6 +1632,7 @@ unsafe fn install_client_log() -> Result<(), String> {
     let exception = get_class(corlib, c"System".as_ptr(), c"Exception".as_ptr());
     let environment = get_class(corlib, c"System".as_ptr(), c"Environment".as_ptr());
     let logger = get_class(core, c"UnityEngine".as_ptr(), c"Logger".as_ptr());
+    LOGGER_CLASS.store(logger as usize, Ordering::Release);
     let debug = get_class(core, c"UnityEngine".as_ptr(), c"Debug".as_ptr());
     if exception.is_null() || environment.is_null() {
         return Err("System.Exception / System.Environment not found".into());
@@ -2252,26 +2280,43 @@ unsafe fn install_ui_rank_fix(get_image: GetImageFn, get_class: GetClassFn, get_
 //   marker shows whichever of them updates last).
 static MINIMAP_SETUP_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static MINIMAP_HORSE_NUM_FIELD: AtomicUsize = AtomicUsize::new(0);
-static MINIMAP_ICONS_FIELD: AtomicUsize = AtomicUsize::new(0);
+// JP keeps one icon table; Global split it into five, the first of them from the prefab.
+const MINIMAP_TABLES: [&CStr; 6] = [
+    c"_horseIconArray",
+    c"_imageHorseIconArray", c"_textHorseIconArray", c"_imageHorseIconBaseTransform",
+    c"_imageHorseIconCanvasGroups", c"_imageHorseIconTransform",
+];
+static MINIMAP_TABLE_FIELDS: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+static MINIMAP_INIT_ICON_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 
 /// RaceUIMiniMap.SetupUI(float showDistance, float showMoveTime, float
 /// hideMoveTime): the floats arrive in xmm1..xmm3, so they are typed f32.
-type MiniMapSetupFn = unsafe extern "C" fn(*mut c_void, f32, f32, f32, *const c_void);
+type MiniMapSetupFn = unsafe extern "C-unwind" fn(*mut c_void, f32, f32, f32, *const c_void);
+/// Global's RaceUIMiniMap.InitHorseIcon(), which fills the other tables.
+type MiniMapInitIconFn = unsafe extern "C-unwind" fn(*mut c_void, *const c_void);
 
-unsafe extern "C" fn hk_minimap_setup(this: *mut c_void, show: f32, show_time: f32, hide_time: f32, mi: *const c_void) {
+fn widen_minimap(this: *mut c_void) {
+    if this.is_null() || !BIG_FIELDS.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(get) = il2cpp::<FieldGetValue>("il2cpp_field_get_value") else { return };
+    let mut n: i32 = 0;
+    unsafe { get(this, MINIMAP_HORSE_NUM_FIELD.load(Ordering::Acquire) as *mut c_void, &mut n as *mut i32 as *mut c_void) };
+    if n > RACE_HORSE_MAX {
+        // widen_array leaves a missing field alone
+        let widened = MINIMAP_TABLE_FIELDS.iter().filter(|f| widen_array(this, f.load(Ordering::Acquire) as *mut c_void, n)).count();
+        note_widened("RaceUIMiniMap icon", widened, n);
+    }
+}
+
+unsafe extern "C-unwind" fn hk_minimap_setup(this: *mut c_void, show: f32, show_time: f32, hide_time: f32, mi: *const c_void) {
     std::mem::transmute::<usize, MiniMapSetupFn>(trampoline(&MINIMAP_SETUP_TRAMPOLINE))(this, show, show_time, hide_time, mi);
-    let _ = std::panic::catch_unwind(|| {
-        if !BIG_FIELDS.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(get) = il2cpp::<FieldGetValue>("il2cpp_field_get_value") else { return };
-        let num = MINIMAP_HORSE_NUM_FIELD.load(Ordering::Acquire) as *mut c_void;
-        let mut n: i32 = 0;
-        get(this, num, &mut n as *mut i32 as *mut c_void);
-        if n > RACE_HORSE_MAX && widen_array(this, MINIMAP_ICONS_FIELD.load(Ordering::Acquire) as *mut c_void, n) {
-            note_widened("RaceUIMiniMap icon", 1, n);
-        }
-    });
+    let _ = std::panic::catch_unwind(|| widen_minimap(this));
+}
+
+unsafe extern "C-unwind" fn hk_minimap_init_icon(this: *mut c_void, mi: *const c_void) {
+    let _ = std::panic::catch_unwind(|| widen_minimap(this));
+    std::mem::transmute::<usize, MiniMapInitIconFn>(trampoline(&MINIMAP_INIT_ICON_TRAMPOLINE))(this, mi);
 }
 
 unsafe fn install_minimap_fix(get_image: GetImageFn, get_class: GetClassFn, get_addr: GetMethodAddrFn) -> Result<(), String> {
@@ -2281,12 +2326,17 @@ unsafe fn install_minimap_fix(get_image: GetImageFn, get_class: GetClassFn, get_
     if class.is_null() {
         return Err("Gallop.RaceUIMiniMap not found".into());
     }
-    for (name, slot) in [(c"_horseNum", &MINIMAP_HORSE_NUM_FIELD), (c"_horseIconArray", &MINIMAP_ICONS_FIELD)] {
-        let f = get_field(class, name.as_ptr()) as usize;
-        if f == 0 {
-            return Err(format!("RaceUIMiniMap.{} not found", name.to_string_lossy()));
-        }
-        slot.store(f, Ordering::Release);
+    let num = get_field(class, c"_horseNum".as_ptr()) as usize;
+    if num == 0 {
+        return Err("RaceUIMiniMap._horseNum not found".into());
+    }
+    MINIMAP_HORSE_NUM_FIELD.store(num, Ordering::Release);
+    // each client has only its own tables
+    for (name, slot) in MINIMAP_TABLES.iter().zip(&MINIMAP_TABLE_FIELDS) {
+        slot.store(get_field(class, name.as_ptr()) as usize, Ordering::Release);
+    }
+    if MINIMAP_TABLE_FIELDS.iter().all(|f| f.load(Ordering::Acquire) == 0) {
+        return Err("RaceUIMiniMap icon tables not found".into());
     }
     let addr = get_addr(class, c"SetupUI".as_ptr(), 3) as usize;
     if addr == 0 {
@@ -2297,6 +2347,13 @@ unsafe fn install_minimap_fix(get_image: GetImageFn, get_class: GetClassFn, get_
         return Err("failed to hook RaceUIMiniMap.SetupUI".into());
     }
     MINIMAP_SETUP_TRAMPOLINE.store(tramp, Ordering::Release);
+    if region() == Region::Global {
+        let init = get_addr(class, c"InitHorseIcon".as_ptr(), 0) as usize;
+        let tramp = if init == 0 { 0 } else { interceptor_hook(init, hk_minimap_init_icon as *mut c_void) };
+        if tramp != 0 {
+            MINIMAP_INIT_ICON_TRAMPOLINE.store(tramp, Ordering::Release);
+        }
+    }
     log(3, "hooked RaceUIMiniMap.SetupUI (big fields)");
     Ok(())
 }
@@ -2428,121 +2485,9 @@ unsafe fn install_big_fields() -> Result<(), String> {
     Ok(())
 }
 
-/// Debugging aid (client log on): writes a class's field offsets and each
-/// method's address to clientlog/<name>.txt, and the first CODE_DUMP_BYTES of
-/// every method body to clientlog/<name>.<method>.bin, for offline
-/// disassembly. Read from memory, so it works on the packed JP build.
-const CODE_DUMP_BYTES: usize = 8192;
-/// Gallop classes dumped while the client log is on (umamusume.dll).
-const CODE_DUMP_CLASSES: &[&CStr] = &[
-    c"HorseRaceInfo",
-    c"JikkyoTagProcessor",
-    c"SkillEffectPool",
-    c"RaceHorseManagerBase",
-    c"RaceHorseManagerReplay",
-    c"HorseData",
-    c"SkillBase",
-    c"RaceManager",
-    c"RaceManagerReplayBase",
-    c"RaceManagerReplay",
-    c"RaceViewBase",
-    c"RaceViewReplay",
-    // Interfaces list their methods in slot order: maps an interface call's
-    // slot number in a disassembly to its name on THIS build.
-    c"IHorseRaceInfo",
-    c"IRaceHorseAccessor",
-    c"HorseRaceInfoReplay",
-    c"SkillManager",
-];
-
-fn dump_classes() {
-    let Some(api) = API.get() else { return };
-    let (Some(get_image), Some(get_class)) = (api.get_image, api.get_class) else { return };
-    let uma = unsafe { get_image(c"umamusume.dll".as_ptr()) };
-    if uma.is_null() {
-        return;
-    }
-    for &name in CODE_DUMP_CLASSES {
-        let class = unsafe { get_class(uma, c"Gallop".as_ptr(), name.as_ptr()) };
-        if !class.is_null() {
-            let _ = std::panic::catch_unwind(|| dump_class_code(class, &name.to_string_lossy()));
-        }
-    }
-}
-
-fn dump_class_code(klass: *mut c_void, name: &str) {
-    type GetMethods = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *const c_void;
-    type GetFields = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *mut c_void;
-    type NameOf = unsafe extern "C" fn(*const c_void) -> *const c_char;
-    type FieldOffset = unsafe extern "C" fn(*mut c_void) -> usize;
-    type ParamCount = unsafe extern "C" fn(*const c_void) -> u32;
-    let (Some(methods), Some(fields), Some(method_name), Some(field_name), Some(field_offset), Some(param_count)) = (
-        il2cpp::<GetMethods>("il2cpp_class_get_methods"),
-        il2cpp::<GetFields>("il2cpp_class_get_fields"),
-        il2cpp::<NameOf>("il2cpp_method_get_name"),
-        il2cpp::<NameOf>("il2cpp_field_get_name"),
-        il2cpp::<FieldOffset>("il2cpp_field_get_offset"),
-        il2cpp::<ParamCount>("il2cpp_method_get_param_count"),
-    ) else {
-        log(2, "code dump: il2cpp reflection exports unavailable");
-        return;
-    };
-    let Some(dir) = config_path().and_then(|p| p.parent().map(|d| d.join("clientlog"))) else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    let text = |p: *const c_char| if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() };
-    let base = export_module_base("GameAssembly.dll");
-    let mut out = format!("{name}\nGameAssembly base {base:#x}\n\nfields:\n");
-    unsafe {
-        let mut iter: *mut c_void = std::ptr::null_mut();
-        loop {
-            let f = fields(klass, &mut iter);
-            if f.is_null() {
-                break;
-            }
-            out += &format!("  {:#06x} {}\n", field_offset(f), text(field_name(f)));
-        }
-        out += "\nmethods:\n";
-        let mut iter: *mut c_void = std::ptr::null_mut();
-        loop {
-            let m = methods(klass, &mut iter);
-            if m.is_null() {
-                break;
-            }
-            let addr = *(m as *const usize);
-            let mname = text(method_name(m));
-            let argc = param_count(m);
-            out += &format!("  {addr:#x} (rva {:#x}) {mname}/{argc}\n", addr.wrapping_sub(base));
-            if addr != 0 && writable_or_code(addr as *const u8, CODE_DUMP_BYTES) {
-                let bytes = std::slice::from_raw_parts(addr as *const u8, CODE_DUMP_BYTES);
-                let safe: String = mname.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-                let _ = std::fs::write(dir.join(format!("{name}.{safe}_{argc}.bin")), bytes);
-            }
-        }
-    }
-    let path = dir.join(format!("{name}.txt"));
-    let _ = std::fs::write(&path, out);
-    log(3, &format!("code dump: {}", path.display()));
-}
-
 fn export_module_base(module: &str) -> usize {
     let w = wide(module);
     unsafe { GetModuleHandleW(w.as_ptr()) as usize }
-}
-
-/// Committed and readable (code pages included) for the whole range.
-fn writable_or_code(p: *const u8, len: usize) -> bool {
-    let mut a = p as usize;
-    let end = a + len;
-    while a < end {
-        let mut mbi = MemoryBasicInformation::default();
-        let n = unsafe { VirtualQuery(a as *const c_void, &mut mbi, std::mem::size_of::<MemoryBasicInformation>()) };
-        // MEM_COMMIT, any readable protection, not PAGE_GUARD / PAGE_NOACCESS.
-        if n == 0 || mbi.state != 0x1000 || mbi.protect & 0x100 != 0 || mbi.protect & 0x01 != 0 || mbi.protect == 0 {
-            return false;
-        }
-        a = mbi.base + mbi.region_size;
-    }
-    true
 }
 
 // ------------------------------------------------------------ 8. code dump
@@ -2829,8 +2774,9 @@ fn draw(ui: *mut c_void) {
             Ok((server, host)) => {
                 st.error = None;
                 drop(st);
-                set_config(enabled, server.clone(), host, true);
-                notify(&format!("Server address set to {server}"));
+                if set_config(enabled, server.clone(), host, true) {
+                    notify(&format!("Server address set to {server}"));
+                }
                 st = UI.lock().unwrap_or_else(|e| e.into_inner());
             }
             Err(e) => st.error = Some(e),
@@ -2954,14 +2900,18 @@ fn toggle(want: bool, address: &str) {
         let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
         let (server, host) = (cfg.server.clone(), cfg.host.clone());
         drop(cfg);
-        set_config(false, server, host, true);
+        if !set_config(false, server, host, true) {
+            return;
+        }
         log(3, "redirect turned OFF");
         notify("Server redirect off: the official server is used");
         return;
     }
     match normalize(address) {
         Ok((server, host)) => {
-            set_config(true, server.clone(), host, true);
+            if !set_config(true, server.clone(), host, true) {
+                return;
+            }
             log(3, &format!("redirect turned ON -> {server}"));
             notify(&format!("Server redirect on: {server}"));
         }
